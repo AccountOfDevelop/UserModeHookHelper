@@ -14,6 +14,7 @@
 #include <comdef.h>
 #include <Wbemidl.h>
 #include <sddl.h>
+#include <aclapi.h>
 #include <thread>
 #include <chrono>
 #include "../Shared/LogMacros.h"
@@ -861,6 +862,10 @@ bool Helper::ForceInject(DWORD pid) {
 	const wchar_t* masterName = is64 ? MASTER_X64_DLL_BASENAME : MASTER_X86_DLL_BASENAME;
 	std::wstring dllnamepath = dir + L"\\" + masterName;
 
+	// Ensure the master DLL is accessible to any integrity level before injection
+	if (!SetFileEveryoneAccess(dllnamepath)) {
+		LOG_CTRL_ETW_E(L"ForceInject: SetFileEveryoneAccess failed for %s, continuing anyway\n", dllnamepath.c_str());
+	}
 
 	// write dll path
 	PVOID dll_path_addr = NULL;
@@ -1112,6 +1117,68 @@ bool Helper::CreateLowPrivReqFile(wchar_t* filePath, PHANDLE outFileHandle) {
 	*outFileHandle = hFile;
 	return true;
 }
+
+// Set the DACL of an existing file so that Everyone has full control.
+// This mirrors `icacls <file> /grant Everyone:F` and guarantees that any
+// process - regardless of integrity level or session - can open the DLL
+// for read/execute during injection. Without this, low-IL targets (e.g.
+// Protected Process Light, AppContainer, low-integrity IE) may fail to
+// load the DLL because the default DACL only grants access to the
+// owner/administrators. Returns true on success.
+bool Helper::SetFileEveryoneAccess(const std::wstring& filePath) {
+	if (filePath.empty()) {
+		LOG_CTRL_ETW_E(L"SetFileEveryoneAccess: empty path\n");
+		return false;
+	}
+
+	// Build Everyone SID
+	PSID pEveryoneSid = NULL;
+	SID_IDENTIFIER_AUTHORITY authWorld = SECURITY_WORLD_SID_AUTHORITY;
+	if (!AllocateAndInitializeSid(&authWorld, 1, SECURITY_WORLD_RID,
+		0, 0, 0, 0, 0, 0, 0, &pEveryoneSid) || !pEveryoneSid) {
+		LOG_CTRL_ETW_E(L"SetFileEveryoneAccess: AllocateAndInitializeSid failed: 0x%x\n", GetLastError());
+		return false;
+	}
+
+	// Build explicit ACE granting Everyone GENERIC_ALL (full control)
+	EXPLICIT_ACCESSW ea = {};
+	ea.grfAccessPermissions = GENERIC_ALL;
+	ea.grfAccessMode = GRANT_ACCESS;
+	ea.grfInheritance = NO_INHERITANCE;
+	ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+	ea.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+	ea.Trustee.ptstrName = (LPWCH)pEveryoneSid;
+
+	PACL pNewDacl = NULL;
+	DWORD res = SetEntriesInAclW(1, &ea, NULL, &pNewDacl);
+	if (res != ERROR_SUCCESS || !pNewDacl) {
+		LOG_CTRL_ETW_E(L"SetFileEveryoneAccess: SetEntriesInAclW failed: 0x%x\n", res);
+		FreeSid(pEveryoneSid);
+		return false;
+	}
+
+	// Apply the new DACL to the file (replaces existing DACL)
+	res = SetNamedSecurityInfoW(
+		const_cast<LPWSTR>(filePath.c_str()),
+		SE_FILE_OBJECT,
+		DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+		NULL, NULL, pNewDacl, NULL);
+
+	if (res != ERROR_SUCCESS) {
+		LOG_CTRL_ETW_E(L"SetFileEveryoneAccess: SetNamedSecurityInfoW failed for %s: 0x%x\n",
+			filePath.c_str(), res);
+		LocalFree(pNewDacl);
+		FreeSid(pEveryoneSid);
+		return false;
+	}
+
+	LOG_CTRL_ETW(L"SetFileEveryoneAccess: granted Everyone:F to %s\n", filePath.c_str());
+
+	LocalFree(pNewDacl);
+	FreeSid(pEveryoneSid);
+	return true;
+}
+
 
 
 bool Helper::IsModuleLoaded(DWORD pid, const wchar_t* baseName, bool& outPresent) {
@@ -1664,6 +1731,11 @@ bool Helper::CopyUmhhDllsToRoot() {
 	if (!srcX64.empty()) {
 		DWORD fa = GetFileAttributesW(srcX64.c_str());
 		if (fa != INVALID_FILE_ATTRIBUTES) {
+			// Ensure the source file is accessible to any integrity level
+			if (!SetFileEveryoneAccess(srcX64)) {
+				LOG_CTRL_ETW_E(L"CopyUmhhDllsToRoot: SetFileEveryoneAccess failed for source %s\n", srcX64.c_str());
+			}
+
 			if (!CopyFileW(srcX64.c_str(), dstX64.c_str(), FALSE)) {
 				LOG_CTRL_ETW_E(L"CopyUmhhDllsToRoot: failed to copy %s to %s : %lu\n",
 					srcX64.c_str(), dstX64.c_str(), GetLastError());
@@ -1671,6 +1743,10 @@ bool Helper::CopyUmhhDllsToRoot() {
 			}
 			else {
 				LOG_CTRL_ETW(L"CopyUmhhDllsToRoot: copied %s to %s\n", srcX64.c_str(), dstX64.c_str());
+				// Ensure the copied file is accessible to any integrity level (mirrors icacls /grant Everyone:F)
+				if (!SetFileEveryoneAccess(dstX64)) {
+					LOG_CTRL_ETW_E(L"CopyUmhhDllsToRoot: SetFileEveryoneAccess failed for %s\n", dstX64.c_str());
+				}
 			}
 		}
 		else {
@@ -1682,6 +1758,11 @@ bool Helper::CopyUmhhDllsToRoot() {
 	if (!srcX86.empty()) {
 		DWORD fa = GetFileAttributesW(srcX86.c_str());
 		if (fa != INVALID_FILE_ATTRIBUTES) {
+			// Ensure the source file is accessible to any integrity level
+			if (!SetFileEveryoneAccess(srcX86)) {
+				LOG_CTRL_ETW_E(L"CopyUmhhDllsToRoot: SetFileEveryoneAccess failed for source %s\n", srcX86.c_str());
+			}
+
 			if (!CopyFileW(srcX86.c_str(), dstX86.c_str(), FALSE)) {
 				LOG_CTRL_ETW_E(L"CopyUmhhDllsToRoot: failed to copy %s to %s : %lu\n",
 					srcX86.c_str(), dstX86.c_str(), GetLastError());
@@ -1689,6 +1770,10 @@ bool Helper::CopyUmhhDllsToRoot() {
 			}
 			else {
 				LOG_CTRL_ETW(L"CopyUmhhDllsToRoot: copied %s to %s\n", srcX86.c_str(), dstX86.c_str());
+				// Ensure the copied file is accessible to any integrity level (mirrors icacls /grant Everyone:F)
+				if (!SetFileEveryoneAccess(dstX86)) {
+					LOG_CTRL_ETW_E(L"CopyUmhhDllsToRoot: SetFileEveryoneAccess failed for %s\n", dstX86.c_str());
+				}
 			}
 		}
 		else {

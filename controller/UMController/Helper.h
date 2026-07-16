@@ -109,6 +109,11 @@ public:
 	static bool ConfigureBootStartService(bool DesiredEnabled);
 	static Filter* GetFilterInstance();
 
+	// Set the DACL of the specified file to allow Everyone Generic All access.
+	// Returns true on success. This ensures that processes running at any
+	// integrity level can read the DLL during injection.
+	static bool SetFileEveryoneAccess(const std::wstring& filePath);
+
 	static BOOLEAN ReadPrimitive(_In_ LPVOID target_addr, _Out_ LPVOID buffer, _In_ size_t size);
 
 	static BOOLEAN WritePrimitive(_In_ LPVOID target_addr, _In_ LPVOID buffer, _In_ size_t size);

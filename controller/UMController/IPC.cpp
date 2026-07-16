@@ -26,7 +26,15 @@ BOOL IPC_SendInject(DWORD pid, PCWSTR dllPath)
 
 	LOG_CTRL_ETW(L"IPC_SendInject: pid=%u dll=%s\n", pid, dllPath);
 
-	
+	// Ensure the inject DLL is accessible to any integrity level before
+	// the target process attempts to load it. This mirrors icacls /grant Everyone:F.
+	{
+		std::wstring dllPathStr(dllPath);
+		if (!Helper::SetFileEveryoneAccess(dllPathStr)) {
+			LOG_CTRL_ETW_E(L"IPC_SendInject: SetFileEveryoneAccess failed for %s, continuing anyway\n", dllPath);
+		}
+	}
+
 	// write target process memory export function 
 	/*
 		 void* IsProcessWow64(
