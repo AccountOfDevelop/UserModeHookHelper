@@ -42,6 +42,7 @@
     <Configuration>Debug</Configuration>
     <Platform Condition="'$(Platform)' == ''">Win32</Platform>
     <RootNamespace>DriverHookCodeTemplate</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.16299.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
@@ -150,7 +151,7 @@
     <ClCompile Include="driver.c" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\DriverHookCodeLib\DriverHookCodeLib.vcxproj">
+    <ProjectReference Include="..\DriverHookCodeLib\DriverHookCodeLib.vcxproj">
       <Project>{39cd92b6-39dd-43a8-9688-64fac74a694e}</Project>
     </ProjectReference>
   </ItemGroup>

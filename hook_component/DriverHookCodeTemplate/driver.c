@@ -1,5 +1,5 @@
 
-#include "../../DriverHookCodeLib/DriverHCLib.h"
+#include "C:\Users\x\Desktop\project\UserModeHookHelper-main\hook_component\DriverHookCodeLib\DriverHCLib.h"
 #include <evntrace.h>
 #include <ntstrsafe.h>
 
@@ -156,7 +156,30 @@ VOID __declspec(dllexport) HookMiCreateImageOrDataSection(PVOID rcx, PVOID rdx, 
 	DbgBreakPoint();
 	return;
 }
+VOID __declspec(dllexport) HookProcessCreate(PVOID rcx, PVOID rdx, PVOID r8, PVOID r9, PVOID rsp) {
 
+	PROLOGX64(rsp);
+
+	PUNICODE_STRING new_process_image_path = NULL;
+	NTSTATUS st=DRVHCLIB_NT_LocateImageByPID((HANDLE)rdx, &new_process_image_path);
+
+	if (0 == st && new_process_image_path!=NULL) {
+		UNICODE_STRING a;
+		RtlInitUnicodeString(&a, L"just_a_test.exe");
+
+		if (DRVHCLIB_STR_RtlSuffixUnicodeString(&a, new_process_image_path, TRUE)) {
+			DLog(L"new process image path: %wZ\n", new_process_image_path);
+			DbgBreakPoint();
+		}
+
+		ExFreePool(new_process_image_path);
+	}
+	else {
+		DLog(L"failed to get iamge path for pid=0x%x, status=0x%x\n", (HANDLE)rdx, st);
+	}
+
+	return;
+}
 VOID __declspec(dllexport) HookLoadImageNotify(PVOID rcx, PVOID rdx, PVOID r8, PVOID r9, PVOID rsp) {
 
 	PROLOGX64(rsp);

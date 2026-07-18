@@ -22,6 +22,7 @@
 VOID EtwLog(_In_ PCWSTR Format, ...);
 #define LogD(fmt, ...) EtwLog(L"[MasterDLL]  " fmt, __VA_ARGS__)
 #define LogE(fmt, ...) EtwLog(L"[MasterDLL]  [E] " fmt, __VA_ARGS__)
+#define LogI(fmt, ...) EtwLog(L"[MasterDLL]  [I] " fmt, __VA_ARGS__)
 typedef PVOID(*PFNGetRdi)();
 PFNGetRdi pGetRdi;
 VOID CopyCharToWchar(WCHAR* dst, CHAR* src, SIZE_T len) {
@@ -1086,6 +1087,7 @@ OnProcessAttach(
 			DWORD oriLen = 0;
 			PVOID tramp = nullptr;
 			PVOID hookAddr = (PVOID)((uintptr_t)pLdrLoadDll + hook_offset);
+			LogI("hooking LdrLoadDll 0x%p at offset 0x%x\n", pLdrLoadDll, hook_offset);
 			if (!ApplyLocalHook(hookAddr, (PVOID)LdrLoadDll_HookHandler, &tramp, &oriLen)) {
 				LogE(L"NTDLL ApplyLocalHook failed\n");
 				break;
@@ -1462,7 +1464,7 @@ bool ApplyLocalHook(
 
 	// Part 3: Call handler
 	// mov ecx, ebp (pass ebp as first parameter)
-	*p++ = 0x89; *p++ = 0xE9;
+	*p++ = 0x89; *p++ = 0xD9;
 	// mov eax, hookHandler; call eax
 	*p++ = 0xB8; // mov eax, imm32
 	*(uint32_t*)p = (uint32_t)(uintptr_t)hookHandler;
@@ -2037,20 +2039,24 @@ static BOOL ScanDelayHookFiles(const WCHAR* ntPath, size_t byteLen) {
 }
 
 void __fastcall LdrLoadDll_HookHandler(PVOID rcx, PVOID rdx, PVOID r8, PVOID r9, PVOID rsp) {
+	bool is_load_success = false;
 	// x64: get PUNICODE_STRING DllName from rdi register (LdrLoadDll puts it there before return)
 	// x86: get from first stack parameter
 	PUNICODE_STRING fullDllName = NULL;
 #ifdef _WIN64
+	is_load_success = (DWORD)*(DWORD64*)((DWORD64)rsp + 0x03) == 0;
 #ifdef _DEBUG
 	fullDllName = (PUNICODE_STRING)*(DWORD64*)pGetRdi();
 #else
 	fullDllName = (PUNICODE_STRING)pGetRdi();
 #endif
 #else
-	// x86: use GetFirstArg to get the first parameter from stack
-	fullDllName = (PUNICODE_STRING)*(DWORD64*)((DWORD64)rcx + 0x10);
+	DWORD esp = (DWORD)rcx;
+	DWORD ebp = *(DWORD*)(esp);
+	fullDllName = (PUNICODE_STRING)*(DWORD64*)((DWORD64)ebp + 0x10);
+	is_load_success = (DWORD)(*(DWORD*)(esp + 0x18)) == 0;
 #endif
-	if (!fullDllName || !fullDllName->Buffer || fullDllName->Length == 0) return;
+	if (!fullDllName || !fullDllName->Buffer || fullDllName->Length == 0 || !is_load_success) return;
 
 	ULONG forward = 0;
 	USHORT hashCharCount = RemoveDllSuffixFromUnicodeString(fullDllName, &forward);

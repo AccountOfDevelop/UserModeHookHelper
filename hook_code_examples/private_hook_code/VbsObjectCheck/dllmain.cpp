@@ -88,11 +88,25 @@ static HookServicesAdapter g_HookServices; // singleton adapter instance
     ULONG ecx = *(PULONG)((UCHAR*)(ULONG_PTR)(esp) + 0x10);                  \
     ULONG ebx = *(PULONG)((UCHAR*)(ULONG_PTR)(esp) + 0x14);                  \
     ULONG eax = *(PULONG)((UCHAR*)(ULONG_PTR)(esp) + 0x18);
-extern "C" __declspec(dllexport) VOID HookCodeWin32(ULONG esp) {
+extern "C" __declspec(dllexport) VOID HookAmsiScanBuffer(ULONG esp) {
 	PROLOGWin32(esp);
 
 	// WRITE YOUR CODE HERE
-	Log(L"CreateFileW opening: %s\n", *(DWORD*)((ULONG_PTR)original_esp + 0x4));
+	Log(L"amsi scan buffer file path: %s\n", (WCHAR*)ecx);
+	// HOOK CODE END
+
+
+	return;
+}
+
+extern "C" __declspec(dllexport) VOID HookNotepadCreateFileW(PVOID rcx, PVOID rdx, PVOID r8, PVOID r9, PVOID rsp) {
+	PROLOGX64(rsp);
+
+
+	// WRITE YOUR CODE HERE
+
+	Log(L"path=%s\n", rcx);
+
 	// HOOK CODE END
 
 

@@ -170,6 +170,9 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\..\controller\ProcessHackerLib\ProcessHackerLib.vcxproj">
+      <Project>{74fd19a0-b533-46da-b591-b1ef4eef48b0}</Project>
+    </ProjectReference>
     <ProjectReference Include="..\..\..\hook_component\HookCodeLib\HookCodeLib.vcxproj">
       <Project>{be6f20e1-4009-4b1a-9f76-c11497fb90c4}</Project>
     </ProjectReference>

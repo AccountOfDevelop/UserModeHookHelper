@@ -1,6 +1,6 @@
 # UserModeHookHelper hook sequence file
 [hook]
 module=ntoskrnl.exe
-offset=60b820
-dllPath=C:\Users\Public\driver\DriverHookCodeTemplate.sys
-export=HookCodeX64
+offset=0x325710
+dllPath=C:\Users\user\Desktop\DriverHookCodeTemplate.sys
+export=HookProcessCreate

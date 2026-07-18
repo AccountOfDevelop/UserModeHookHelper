@@ -739,7 +739,7 @@ VOID Inject_OnImageLoad(PUNICODE_STRING FullImageName, PEPROCESS Process, PIMAGE
 	// get injection info and check if we can inject now
 	PPENDING_INJECT injectionInfo = Inject_GetPendingInj(Process);
 	if (injectionInfo) {
-		if (injectionInfo->IsInjected)
+		if (injectionInfo->IsInjected)Inject_CheckAndQueue
 			return;
 		if (!Inject_CanInject(injectionInfo)) {
 			// this process is still in early stage, important dlls that are required for injection is not loaded yet
