@@ -156,8 +156,7 @@ VOID __declspec(dllexport) HookMiCreateImageOrDataSection(PVOID rcx, PVOID rdx, 
 	DbgBreakPoint();
 	return;
 }
-VOID __declspec(dllexport) HookProcessCreate(PVOID rcx, PVOID rdx, PVOID r8, PVOID r9, PVOID rsp) {
-
+VOID __declspec(dllexport) HookProcessCreate(PVOID rcx, PVOID rdx, PVOID r8, PVOID r9, PVOID rsp) { 
 	PROLOGX64(rsp);
 
 	PUNICODE_STRING new_process_image_path = NULL;

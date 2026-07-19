@@ -523,6 +523,21 @@ ff 25 44 33 22 11       jmp    DWORD PTR ds:0x11223344
 				return false;
 			}
 
+			// 检测搬移指令中是否存在非控制流但含 RIP-relative 寻址的指令
+			// （如 cmp/mov/test/lea [rip+disp] 等）。这类指令搬到 trampoline 后
+			// RIP 变化会导致访问错误地址，且当前实现不会对其做重定位修复，
+			// 因此这种 hook 点不被支持，直接拒绝。
+			{
+				std::vector<uint8_t> checkV(original_asm_code, original_asm_code + r.preserveLen);
+				if (HasUnsupportedRipRelative_x64(checkV, (DWORD64)hook_addr)) {
+					if (services)
+						LOG_CORE_E(services, L"ConstructKernelTrampolineX64: hook point 0x%llX contains non-control-flow RIP-relative instruction; relocation not supported, hook rejected\n",
+							(DWORD64)hook_addr);
+					free(original_asm_code);
+					return false;
+				}
+			}
+
 			// since we may patch saved original asm code, we need to save the real original asm code at another place
 			// I'll chose 0x330 of stage_2_func_offset
 			

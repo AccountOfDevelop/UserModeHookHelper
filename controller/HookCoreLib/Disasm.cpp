@@ -877,4 +877,49 @@ namespace HookCore {
 		cs_close(&handle);
 		return target;
 	}
+
+	bool HasUnsupportedRipRelative_x64(
+		const std::vector<uint8_t>& codeBytes,
+		uint64_t hookSiteBase
+	) {
+		if (codeBytes.empty()) return false;
+
+		csh handle = 0;
+		if (cs_open(CS_ARCH_X86, CS_MODE_64, &handle) != CS_ERR_OK)
+			return false;
+		cs_option(handle, CS_OPT_DETAIL, CS_OPT_ON);
+
+		cs_insn* insn = nullptr;
+		size_t count = cs_disasm(handle, codeBytes.data(), codeBytes.size(), hookSiteBase, 0, &insn);
+		if (count == 0) {
+			cs_close(&handle);
+			return false;
+		}
+
+		bool found = false;
+		for (size_t i = 0; i < count; ++i) {
+			const cs_insn& cur = insn[i];
+			// 跳过控制流指令：CALL/JMP/Jcc/RET 由 PatchLastInstruction 处理
+			if (cs_insn_group(handle, &cur, CS_GRP_CALL) ||
+				cs_insn_group(handle, &cur, CS_GRP_JUMP) ||
+				cs_insn_group(handle, &cur, CS_GRP_RET))
+				continue;
+
+			const cs_detail* detail = cur.detail;
+			if (!detail) continue;
+
+			for (size_t op = 0; op < detail->x86.op_count; ++op) {
+				const cs_x86_op& o = detail->x86.operands[op];
+				if (o.type == X86_OP_MEM && o.mem.base == X86_REG_RIP) {
+					found = true;
+					break;
+				}
+			}
+			if (found) break;
+		}
+
+		cs_free(insn, count);
+		cs_close(&handle);
+		return found;
+	}
 }
