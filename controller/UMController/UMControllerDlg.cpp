@@ -2924,11 +2924,17 @@ void CUMControllerDlg::OnMarkEarlyBreak()
 
 	// we need to create a file so umhh.dll know when to break
 	// it is a file name constructed with ntpath hash
-	const UCHAR* bytes = reinterpret_cast<const UCHAR*>(ntpath.c_str());
-	size_t len = ntpath.size() * sizeof(wchar_t);
+	// umhh.dll's FnvHashBytes(..., caseInsensitive=TRUE) folds ASCII uppercase
+	// to lowercase per-byte before hashing; we must pre-lowercase the NT path
+	// here so both sides hash the same byte sequence.
+	std::wstring ntpathLow = ntpath;
+	for (wchar_t &c : ntpathLow) c = towlower(c);
+	const UCHAR* bytes = reinterpret_cast<const UCHAR*>(ntpathLow.c_str());
+	size_t len = ntpathLow.size() * sizeof(wchar_t);
 	unsigned long long hval = Helper::GetNtPathHash(bytes, len);
 	WCHAR pathBuf[MAX_PATH] = { 0 };
 	_snwprintf_s(pathBuf, RTL_NUMBER_OF(pathBuf), USER_MODE_EARLY_BREAK_SIGNAL_FILE_FMT, hval);
+
 	HANDLE hfile;
 	if (!Helper::CreateLowPrivReqFile(pathBuf, &hfile)) {
 		LOG_CTRL_ETW_E(L"Failed to create early break signal file path=%s\n", pathBuf);
@@ -2936,7 +2942,7 @@ void CUMControllerDlg::OnMarkEarlyBreak()
 		return;
 	}
 	CloseHandle(hfile);
-	LOG_CTRL_ETW(L"file path=%s created for early break signal\n", pathBuf);
+	LOG_CTRL_ETW(L"file path=%s created for early break signal, corresponded ntpath=%s\n", pathBuf, ntpath.c_str());
 }
 
 void CUMControllerDlg::OnUnmarkEarlyBreak()

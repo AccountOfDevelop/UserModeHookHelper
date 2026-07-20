@@ -934,7 +934,7 @@ OnProcessAttach(
 	// get hash and check
 	if (CheckSignalFile((UCHAR*)ntPath, len, EARLY_BREAK_SIGNAL_FILE_FMT, TRUE)) {
 		LogD(L"current process is marked as early break, now breaking into debugger\n");
-
+		__debugbreak();
 		// put it into sleep using Detours at PE entry
 		{
 			DWORD64 PEBASE = (DWORD64)GetPEModuleBase();
@@ -1240,6 +1240,8 @@ BOOLEAN CheckSignalFile(UCHAR* ntPath, size_t len, const wchar_t* format, BOOLEA
 
 	unsigned long long h = (unsigned long long)hash;
 	_snwprintf_(pathBuf, RTL_NUMBER_OF(pathBuf), format, h);
+
+	LogI(L"[CheckSignalFile] I'm trying to open file %s for ntpath=%s\n", pathBuf, ntPath);
 
 	if (!FileExistsViaNtOpenFile(pathBuf)) {
 		return FALSE;
