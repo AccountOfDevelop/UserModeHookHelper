@@ -1523,7 +1523,19 @@ void CUMControllerDlg::FilterProcessList(const std::wstring& filter) {
 		nameLower.reserve(all[idx].name.size());
 		for (wchar_t c : all[idx].name) nameLower.push_back(towlower(c));
 
-		if (filter.empty() || nameLower.find(filterLower) != std::wstring::npos) {
+		// 启动参数参与过滤：cmdline 为空或 "N/A"(占位) 时跳过，仅 name 命中即可
+		std::wstring cmdlineLower;
+		const std::wstring &cl = all[idx].cmdline;
+		if (!cl.empty() && cl != L"N/A") {
+			cmdlineLower.reserve(cl.size());
+			for (wchar_t c : cl) cmdlineLower.push_back(towlower(c));
+		}
+
+		bool match = filter.empty()
+			|| nameLower.find(filterLower) != std::wstring::npos
+			|| (!cmdlineLower.empty() && cmdlineLower.find(filterLower) != std::wstring::npos);
+
+		if (match) {
 			// Use cached module/arch state populated by background resolver
 			bool is64 = all[idx].is64;
 			bool dllLoaded = all[idx].masterDllLoaded;
@@ -1771,10 +1783,22 @@ LRESULT CUMControllerDlg::OnUpdateProcess(WPARAM wParam, LPARAM lParam) {
 		if (filterLower.empty()) {
 			showNow = true;
 		}
-		else if (!entry.name.empty()) {
+		else {
 			std::wstring nameLower;
 			for (wchar_t c : entry.name) nameLower.push_back(towlower(c));
-			if (nameLower.find(filterLower) != std::wstring::npos) showNow = true;
+			if (nameLower.find(filterLower) != std::wstring::npos) {
+				showNow = true;
+			}
+			else {
+				// 启动参数参与过滤：cmdline 为空或 "N/A"(占位) 时跳过
+				const std::wstring &cl = entry.cmdline;
+				if (!cl.empty() && cl != L"N/A") {
+					std::wstring clLower;
+					clLower.reserve(cl.size());
+					for (wchar_t c : cl) clLower.push_back(towlower(c));
+					if (clLower.find(filterLower) != std::wstring::npos) showNow = true;
+				}
+			}
 		}
 		if (showNow) {
 			int newIdx = PM_GetIndex(pid);
@@ -1845,7 +1869,19 @@ LRESULT CUMControllerDlg::OnUpdateProcess(WPARAM wParam, LPARAM lParam) {
 			else {
 				std::wstring nameLower;
 				for (wchar_t c : e.name) nameLower.push_back(towlower(c));
-				if (nameLower.find(filterLower) != std::wstring::npos) showNow = true;
+				if (nameLower.find(filterLower) != std::wstring::npos) {
+					showNow = true;
+				}
+				else {
+					// 启动参数参与过滤：cmdline 为空或 "N/A"(占位) 时跳过
+					const std::wstring &cl = e.cmdline;
+					if (!cl.empty() && cl != L"N/A") {
+						std::wstring clLower;
+						clLower.reserve(cl.size());
+						for (wchar_t c : cl) clLower.push_back(towlower(c));
+						if (clLower.find(filterLower) != std::wstring::npos) showNow = true;
+					}
+				}
 			}
 			if (!showNow) return 0;
 			// Insert new item for this PID (column 0 = name, column 1 = PID)
