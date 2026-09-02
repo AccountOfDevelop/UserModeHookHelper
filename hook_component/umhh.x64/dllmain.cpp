@@ -25,6 +25,8 @@ VOID EtwLog(_In_ PCWSTR Format, ...);
 #define LogI(fmt, ...) EtwLog(L"[MasterDLL]  [I] " fmt, __VA_ARGS__)
 typedef PVOID(*PFNGetRdi)();
 PFNGetRdi pGetRdi;
+typedef PVOID(*PFNGetR14)();
+PFNGetR14 pGetR14;
 VOID CopyCharToWchar(WCHAR* dst, CHAR* src, SIZE_T len) {
 	for (size_t i = 0; i < len && src[i] != 0xd && src[i] != 0xa; i++) {
 		*((CHAR*)dst + i * sizeof(WCHAR)) = src[i];
@@ -268,6 +270,11 @@ _load_config_used = {
 
 PVOID GetRdi() {
 	LogD(L"this is just palceholder function\n");
+	return NULL;
+}
+
+PVOID GetR14() {
+	LogD(L"this is just palceholder function for r14\n");
 	return NULL;
 }
 
@@ -888,12 +895,12 @@ OnProcessAttach(
 		WCHAR event_name[100];
 		BUILD_PID_EVENT_NAME(event_name, HOOK_DLL_NT_MASTER_LOADED_SIGNAL_BACK_EVENT);
 		NTSTATUS status = PulseNamedEventByName(event_name);
-		if (!NT_SUCCESS(status)) {
-			LogE(L"failed to open event, Name=%s, Status=0x%x\n", event_name, status);
-		}
-		else {
-			LogD(L"Signal back master dll loaded\n");
-		}
+		// if (!NT_SUCCESS(status)) {
+		// 	LogE(L"failed to open event, Name=%s, Status=0x%x\n", event_name, status);
+		// }
+		// else {
+		// 	LogD(L"Signal back master dll loaded\n");
+		// }
 	}
 
 
@@ -986,6 +993,30 @@ OnProcessAttach(
 				DWORD tmp;
 				NtProtectVirtualMemory(NtCurrentProcess(), &page_base, &protLen, oldProt, &tmp);
 			}
+			// x64: write place holder function to GetRdi code: mov rax, r14; ret
+			{
+				PVOID function_addr = &GetR14;
+#ifdef _DEBUG
+				function_addr = (PVOID)(DWORD64)(*(DWORD*)((DWORD64)function_addr + 1) + (DWORD64)function_addr + 5);
+#endif
+				pGetR14 = (PFNGetRdi)function_addr;
+				// align down, a page is 4KB
+				PVOID page_base = (PVOID)((DWORD64)function_addr & (~0xFFF));
+				DWORD oldProt = 0;
+				DWORD written = 0;
+				SIZE_T protLen = 0x1000;
+				DWORD trampSize = 4;
+				if (0 != NtProtectVirtualMemory(NtCurrentProcess(), &page_base, &protLen, PAGE_EXECUTE_READWRITE, &oldProt)) {
+					LogE(L"failed to call NtProtectVirtualMemory target page_base=0x%p\n", page_base);
+					break;
+				}
+				// mov rax, rdi; ret
+				UCHAR code[4] = { 0x4C, 0x89, 0xF0, 0xC3 };
+				NtWriteVirtualMemory(NtCurrentProcess(), function_addr, (PVOID)code, 4, (PSIZE_T)&written);
+
+				DWORD tmp;
+				NtProtectVirtualMemory(NtCurrentProcess(), &page_base, &protLen, oldProt, &tmp);
+		}
 #else
 			// x86: write place holder function to GetFirstArg code: mov eax, [esp+4]; ret
 			{
@@ -1554,8 +1585,8 @@ static unsigned long long ComputeFnvHash(const WCHAR* str, USHORT charCount, boo
 	return hash;
 }
 
-// Write current PID to hook event file
-static VOID WriteHookEventFile(unsigned long long processFnvHash, unsigned long long dllFnvHash, unsigned long long offset, bool isPatchMode) {
+// Write current PID and module base to hook event file
+static VOID WriteHookEventFile(unsigned long long processFnvHash, unsigned long long dllFnvHash, unsigned long long offset, DWORD64 moduleBase, bool isPatchMode) {
 	WCHAR hookEventPath[MAX_PATH];
 	IO_STATUS_BLOCK iosb;
 	HANDLE hFile = NULL;
@@ -1574,12 +1605,12 @@ static VOID WriteHookEventFile(unsigned long long processFnvHash, unsigned long 
 	NTSTATUS status = NtCreateFileOverwrite(&hFile, hookEventPath);
 
 	if (NT_SUCCESS(status)) {
-		// Convert PID to string
-		char pidBuf[32];
-		int pidLen = sprintf_s(pidBuf, "%u", pid);
+		// Format: <pid><SEP><moduleBase-hex>, e.g. 12345|00007FF6A1B20000
+		char buf[80];
+		int len = sprintf_s(buf, "%u%c%016I64X", pid, HOOK_EVENT_FIELD_SEPARATOR, (unsigned __int64)moduleBase);
 
-		// Write PID to file
-		NtWriteFile(hFile, NULL, NULL, NULL, &iosb, pidBuf, pidLen, &byteOffset, NULL);
+		// Write to file
+		NtWriteFile(hFile, NULL, NULL, NULL, &iosb, buf, len, &byteOffset, NULL);
 		NtClose(hFile);
 	}
 }
@@ -2045,18 +2076,34 @@ void __fastcall LdrLoadDll_HookHandler(PVOID rcx, PVOID rdx, PVOID r8, PVOID r9,
 	// x64: get PUNICODE_STRING DllName from rdi register (LdrLoadDll puts it there before return)
 	// x86: get from first stack parameter
 	PUNICODE_STRING fullDllName = NULL;
+	DWORD64 moduleBase = 0;
 #ifdef _WIN64
-	is_load_success = (DWORD)*(DWORD64*)((DWORD64)rsp + 0x03) == 0;
+	is_load_success = (DWORD)*(DWORD64*)((DWORD64)rsp + 0x30) == 0;
 #ifdef _DEBUG
 	fullDllName = (PUNICODE_STRING)*(DWORD64*)pGetRdi();
+	moduleBase = *(DWORD64*)*(DWORD64*)pGetR14();
 #else
 	fullDllName = (PUNICODE_STRING)pGetRdi();
+	moduleBase = *(DWORD64*)pGetR14();
 #endif
 #else
+	// here we get the esp value of LdrLoadDll function, because ebp holds esp value
+	// we pass ebp to ecx as fastcall function's first argument
+	// don't confused with trampoline code's esp
+	/*
+	+-------------------+
+	| a2				|  [ebp+0xC]
+	| a1				|  [ebp+8]
+	| return address	|  [ebp+4] 
+	| caller's EBP		|  [ebp]		<----  this is where the rcx(esp) point to
+	+-------------------+
+  */
 	DWORD esp = (DWORD)rcx;
-	DWORD ebp = *(DWORD*)(esp);
-	fullDllName = (PUNICODE_STRING)*(DWORD64*)((DWORD64)ebp + 0x10);
+	DWORD ebp = *(DWORD*)(esp);	// get caller's ebp register value, because there is always a push ebp instruction in the head of callee
+	fullDllName = (PUNICODE_STRING)*(DWORD64*)((DWORD64)ebp + 0x10);			// a3
 	is_load_success = (DWORD)(*(DWORD*)(esp + 0x18)) == 0;
+
+	moduleBase = (DWORD64)*(DWORD*)(*(DWORD64*)((DWORD64)ebp + 0x14));			// a4
 #endif
 	if (!fullDllName || !fullDllName->Buffer || fullDllName->Length == 0 || !is_load_success) return;
 
@@ -2085,8 +2132,8 @@ void __fastcall LdrLoadDll_HookHandler(PVOID rcx, PVOID rdx, PVOID r8, PVOID r9,
 				UNICODE_STRING* us = (UNICODE_STRING*)buff;
 				processFnvHash = ComputeFnvHash(us->Buffer, us->Length / sizeof(WCHAR));
 
-				// Write current PID to hook event file
-				WriteHookEventFile(processFnvHash, dllFnvHash, node->offset, node->hookMode == HOOK_MODE_PATCH);
+				// Write current PID and module base to hook event file
+				WriteHookEventFile(processFnvHash, dllFnvHash, node->offset, moduleBase, node->hookMode == HOOK_MODE_PATCH);
 			}
 			// Match! Signal LoadNotify and wait for HookNotify
 			if (node->hLoadNotifyEvent) {

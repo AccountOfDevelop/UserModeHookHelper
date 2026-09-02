@@ -1812,7 +1812,7 @@ bool Helper::CopyVcrtToSystem32() {
 		std::wstring dst = std::wstring(sysDir) + L"\\" + vcrtDlls[i];
 		if (!CopyFileW(src.c_str(), dst.c_str(), TRUE)) {
 			DWORD err = GetLastError();
-			if (err == ERROR_ALREADY_EXISTS) {
+			if (err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS) {
 				LOG_CTRL_ETW(L"CopyVcrtToSystem32: already exists, skipped: %s\n", dst.c_str());
 			}
 			else {

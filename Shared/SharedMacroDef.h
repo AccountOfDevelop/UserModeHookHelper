@@ -223,3 +223,7 @@ typedef struct _PH_MODULE_LIST_NODE {
 #define UM_HOOK_EVENT_PID_FILE_PATCH_FMT L"C:\\users\\public\\hookevent.instant.patch.%016llx.%016llx.%016llx"
 #define NT_HOOK_EVENT_PID_FILE_PATCH_FMT L"\\??\\" UM_HOOK_EVENT_PID_FILE_PATCH_FMT
 
+// Field separator inside hook event file content (between PID and module base).
+// Narrow char on purpose: file content is written/read as ASCII via sprintf_s / fscanf_s.
+#define HOOK_EVENT_FIELD_SEPARATOR '|'
+

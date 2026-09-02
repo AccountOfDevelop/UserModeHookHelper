@@ -442,7 +442,8 @@ void InstantHookManager::ListenerThreadImpl(ListenerContext* ctx) {
 
 		// target dll is already loaded, we can apply hook now
 		DWORD pid = 0;
-		// Read hook event file to get PID
+		DWORD64 moduleBase = 0;
+		// Read hook event file to get PID and module base
 		WCHAR hookEventPath[MAX_PATH];
 		if (ctx->isPatchMode) {
 			swprintf_s(hookEventPath, UM_HOOK_EVENT_PID_FILE_PATCH_FMT,
@@ -455,8 +456,14 @@ void InstantHookManager::ListenerThreadImpl(ListenerContext* ctx) {
 		FILE* hookEventFile = NULL;
 		_wfopen_s(&hookEventFile, hookEventPath, L"rt");
 		if (hookEventFile) {
-			if (fscanf_s(hookEventFile, "%u", &pid) == 1) {
-				LOG_CTRL_INSHOOK(L"Hook event file: PID=%u, processHash=%016llx, dllHash=%016llx\n",
+			// Format written by hook side: <pid><SEP><moduleBase-hex>, e.g. 12345|00007FF6A1B20000
+			char sep = 0;
+			if (fscanf_s(hookEventFile, "%u%c%I64x", &pid, &sep, 1, &moduleBase) == 3) {
+				LOG_CTRL_INSHOOK(L"Hook event file: PID=%u, moduleBase=0x%016llx, processHash=%016llx, dllHash=%016llx\n",
+					pid, moduleBase, ctx->target.processFnvHash, ctx->target.dllFnvHash);
+			} else if (fscanf_s(hookEventFile, "%u", &pid) == 1) {
+				// Backward compat: old hook side wrote PID only, fall back to GetModuleBase
+				LOG_CTRL_INSHOOK(L"Hook event file (legacy): PID=%u, processHash=%016llx, dllHash=%016llx\n",
 					pid, ctx->target.processFnvHash, ctx->target.dllFnvHash);
 			}
 			fclose(hookEventFile);
@@ -473,12 +480,14 @@ void InstantHookManager::ListenerThreadImpl(ListenerContext* ctx) {
 		bool isLuaMode = !ctx->target.script.empty();
 		int hook_mode = isLuaMode ? HOOK_MODE_LUA : HOOK_MODE_DLL;
 
-		// get module base (common to all modes)
-		DWORD64 moduleBase = 0;
-		if (!m_services->GetModuleBase(pid, ctx->target.module.c_str(), &moduleBase) || moduleBase == 0) {
-			LOG_CTRL_INSHOOK_E(L"failed to get target module base\n");
-			SetEvent(ctx->hHookNotify);
-			continue;
+		// Get module base: prefer the one parsed from hook event file; fall back to
+		// GetModuleBase only when the hook side wrote an old (legacy) PID-only file.
+		if (moduleBase == 0) {
+			if (!m_services->GetModuleBase(pid, ctx->target.module.c_str(), &moduleBase) || moduleBase == 0) {
+				LOG_CTRL_INSHOOK_E(L"failed to get target module base\n");
+				SetEvent(ctx->hHookNotify);
+				continue;
+			}
 		}
 
 		// use pre-parsed offset
