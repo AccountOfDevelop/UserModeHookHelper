@@ -1010,7 +1010,7 @@ OnProcessAttach(
 					LogE(L"failed to call NtProtectVirtualMemory target page_base=0x%p\n", page_base);
 					break;
 				}
-				// mov rax, rdi; ret
+				// mov rax, r14; ret
 				UCHAR code[4] = { 0x4C, 0x89, 0xF0, 0xC3 };
 				NtWriteVirtualMemory(NtCurrentProcess(), function_addr, (PVOID)code, 4, (PSIZE_T)&written);
 
