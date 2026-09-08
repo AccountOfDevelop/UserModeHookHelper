@@ -100,9 +100,18 @@ BEGIN_MESSAGE_MAP(HookProcDlg, CDialogEx)
 	ON_EN_SETFOCUS(IDC_HOOKUI_EDIT_OFFSET, &HookProcDlg::OnEnSetFocusOffset)
 	ON_EN_SETFOCUS(IDC_HOOKUI_EDIT_DIRECT, &HookProcDlg::OnEnSetFocusDirect)
 	ON_NOTIFY(NM_CUSTOMDRAW, IDC_HOOKUI_LIST_MODULES, &HookProcDlg::OnCustomDrawModules)
+	ON_EN_CHANGE(IDC_HOOKUI_EDIT_SEARCH_MODULE, &HookProcDlg::OnEnChangeEditSearchModule)
 END_MESSAGE_MAP()
 
 void HookProcDlg::OnBnClickedApplyHookSequence() {
+	LARGE_INTEGER freq, t0, t1;
+	QueryPerformanceFrequency(&freq);
+	QueryPerformanceCounter(&t0);
+	auto elapsedMs = [&]() -> double {
+		QueryPerformanceCounter(&t1);
+		return (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+	};
+	LOG_UI(m_services, L"[OnBnClickedApplyHookSequence] ENTER pid=%u (t=0.000ms)\n", m_pid);
 	// If the target process no longer exists, close this modeless dialog to avoid acting on a dead PID.
 	bool procFound = false;
 	bool rehook = false;
@@ -549,7 +558,7 @@ BOOL HookProcDlg::OnInitDialog() {
 	m_HookList.InsertColumn(1, L"Address", LVCFMT_LEFT, 100);
 	m_HookList.InsertColumn(2, L"Module", LVCFMT_LEFT, 180);
 	m_HookList.InsertColumn(3, L"ExpFunc", LVCFMT_LEFT, 220);
-	m_HookList.SetExtendedStyle(LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
+	m_HookList.SetExtendedStyle(LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
 	PopulateHookList();
 	// Load persisted hook rows for this PID (use PID + startTime key stored by controller)
 	// Attempt to obtain process creation FILETIME to form the key components
@@ -626,42 +635,93 @@ void HookProcDlg::OnDestroy() {
 void HookProcDlg::UpdateLayoutForSplitter(int cx, int cy) {
 	const int margin = 7;
 	int leftWidth = m_splitPos; if (leftWidth < 120) leftWidth = 120; if (leftWidth > cx - 160) leftWidth = cx - 160;
-	// Position module list just below the "Modules" label if present
-	int listTop = margin + 11;
+	auto moveCtrl = [&](int id, int x, int y, int w, int h) { CWnd* c = GetDlgItem(id); if (c) c->MoveWindow(x, y, w, h); };
+	// 先定位搜索框（以 Modules 标签矩形为基准），记录其下边界用于列表起点
+	int searchBottom = margin + 11 + 2; // 默认值，无标签时回退
 	if (CWnd* modulesLabel = GetDlgItem(IDC_HOOKUI_STATIC_MODULE)) {
 		CRect rcLabel; modulesLabel->GetWindowRect(&rcLabel); ScreenToClient(&rcLabel);
-		listTop = rcLabel.bottom + 2; // small gap to avoid overlap
+		// 搜索框 y 与标签 y 完全一致；高度比标签略高一点（编辑框需要容纳文字+内边距）
+		int searchY = rcLabel.TopLeft().y;
+		int searchH = rcLabel.Height() + 6;  // 标签高 ~10px + 6 = 16px，cue banner 不被截
+		// 右边界对齐列表右边界，宽度按客户区实际像素取
+		int listRight = margin + leftWidth;  // 列表右边界（px）
+		// 搜索框起点必须在标签右边之后，避免与 "Modules" 文字重叠
+		int labelRight = rcLabel.right;
+		int searchX = labelRight + 6;         // 标签右边留 6px 间隙
+		int searchW = listRight - searchX;    // 一直延伸到列表右边界
+		if (searchW < 100) searchW = 100;      // 最小宽度保证 cue banner 可见
+		moveCtrl(IDC_HOOKUI_EDIT_SEARCH_MODULE, searchX, searchY, searchW, searchH);
+		searchBottom = searchY + searchH;     // 列表起点要避开搜索框底
+		// 设置 cue banner 提示
+		if (CWnd* pEdit = GetDlgItem(IDC_HOOKUI_EDIT_SEARCH_MODULE)) {
+			static const wchar_t* kCue = L"Search modules...";
+			::SendMessageW(pEdit->GetSafeHwnd(), EM_SETCUEBANNER, TRUE, (LPARAM)kCue);
+		}
 	}
+	// 列表起点 = 搜索框下边界 + 间隙（避免重叠）
+	int listTop = searchBottom + 4;
 	// Make module list bottom align with dialog bottom using same margin as hooks list
 	int listHeight = cy - listTop - margin; if (listHeight < 80) listHeight = 80;
 	m_ModuleList.MoveWindow(margin, listTop, leftWidth, listHeight);
 	int panelX = margin + leftWidth + margin;
-	auto moveCtrl = [&](int id, int x, int y, int w, int h) { CWnd* c = GetDlgItem(id); if (c) c->MoveWindow(x, y, w, h); };
-	moveCtrl(IDC_HOOKUI_STATIC_OFFSET, panelX, 18, 70, 14);
-	moveCtrl(IDC_HOOKUI_EDIT_OFFSET, panelX, 30, 140, 18);
-	moveCtrl(IDC_HOOKUI_STATIC_DIRECT, panelX, 55, 140, 14);
-	moveCtrl(IDC_HOOKUI_EDIT_DIRECT, panelX, 67, 140, 18);
-	// Export function label + edit directly under Direct Address
-	moveCtrl(IDC_HOOKUI_STATIC_EXPORT, panelX, 85, 140, 14);
-	moveCtrl(IDC_HOOKUI_EDIT_EXPORT, panelX, 97, 140, 18);
-	// Place Apply/Sequence buttons directly below the Export edit dynamically
-	int hooksW = cx - panelX - margin;
-	int btnW = 65; int btnH = 22;
-	int applyY = 120;
-	if (CWnd* exportEdit = GetDlgItem(IDC_HOOKUI_EDIT_EXPORT)) {
-		CRect rcExp; exportEdit->GetWindowRect(&rcExp); ScreenToClient(&rcExp);
-		applyY = rcExp.bottom + 5;
-	}
+	const int labelH = 14;
+	const int editH = 18;
+	const int labelToEditGap = 2;   // 标签底到编辑框顶
+	const int groupGap = 8;         // 一组(标签+编辑框)到下一组标签的间距
+	const int editW = 170;
+	const int labelW = 90;
+
+	int y = 18;
+	moveCtrl(IDC_HOOKUI_STATIC_OFFSET, panelX, y, labelW, labelH);  y += labelH + labelToEditGap;
+	moveCtrl(IDC_HOOKUI_EDIT_OFFSET, panelX, y, editW, editH);      y += editH + groupGap;
+	moveCtrl(IDC_HOOKUI_STATIC_DIRECT, panelX, y, labelW, labelH);  y += labelH + labelToEditGap;
+	moveCtrl(IDC_HOOKUI_EDIT_DIRECT, panelX, y, editW, editH);      y += editH + groupGap;
+	moveCtrl(IDC_HOOKUI_STATIC_EXPORT, panelX, y, labelW, labelH);  y += labelH + labelToEditGap;
+	moveCtrl(IDC_HOOKUI_EDIT_EXPORT, panelX, y, editW, editH);      y += editH + groupGap;
+
+	// 按钮行紧跟最后一组编辑框；按钮宽度按文本自适应
+	int applyY = y;
 	int applyX = panelX;
-	if (CWnd* exportEdit = GetDlgItem(IDC_HOOKUI_EDIT_EXPORT)) {
-		CRect rcExp; exportEdit->GetWindowRect(&rcExp); ScreenToClient(&rcExp);
-		applyX = rcExp.left;
+	const int btnH = 22;
+	const int btnPad = 18; // 按钮左右内边距合计（px）
+	const int btnGap = 6; // 按钮之间间距（px）
+	// 用按钮当前字体量文本宽度，得出每个按钮所需宽度
+	auto autoBtnW = [&](int ctrlId) -> int {
+		CWnd* pBtn = GetDlgItem(ctrlId);
+		if (!pBtn) return 80;
+		CString text; pBtn->GetWindowText(text);
+		CDC* pDC = pBtn->GetDC();
+		if (!pDC) return 80;
+		CFont* pOldFont = pDC->SelectObject(pBtn->GetFont());
+		CSize sz = pDC->GetTextExtent(text);
+		pDC->SelectObject(pOldFont);
+		pBtn->ReleaseDC(pDC);
+		int w = sz.cx + btnPad;
+		if (w < 60) w = 60; // 最小宽度
+		return w;
+	};
+	int applyBtnW = autoBtnW(IDC_HOOKUI_BTN_APPLY);
+	int seqBtnW = autoBtnW(IDC_HOOKUI_BTN_APPLY_SEQ);
+	int reloadBtnW = autoBtnW(IDC_HOOKUI_BTN_RELOAD_LUA);
+	// 若三按钮总宽超出 panel 右边界，从右到左压缩 Reload，再压 Sequence
+	int panelRight = cx - margin;
+	int totalW = applyBtnW + btnGap + seqBtnW + btnGap + reloadBtnW;
+	if (totalW > panelRight - applyX) {
+		int avail = panelRight - applyX;
+		// 先压 Reload 到最小 60
+		reloadBtnW = 60;
+		totalW = applyBtnW + btnGap + seqBtnW + btnGap + reloadBtnW;
+		if (totalW > avail) {
+			// 再压 Sequence：保留 "Apply Hook Sequence..." 至少能放下
+			seqBtnW = avail - applyBtnW - btnGap - btnGap - reloadBtnW;
+			if (seqBtnW < 80) seqBtnW = 80;
+		}
 	}
-	int applyBtnW = 65; int seqBtnW = 95; int reloadBtnW = 65;
 	moveCtrl(IDC_HOOKUI_BTN_APPLY, applyX, applyY, applyBtnW, btnH);
-	moveCtrl(IDC_HOOKUI_BTN_APPLY_SEQ, applyX + applyBtnW + 5, applyY, seqBtnW, btnH);
-	moveCtrl(IDC_HOOKUI_BTN_RELOAD_LUA, applyX + applyBtnW + 5 + seqBtnW + 5, applyY, reloadBtnW, btnH);
-	int hooksY = applyY + btnH + 2;
+	moveCtrl(IDC_HOOKUI_BTN_APPLY_SEQ, applyX + applyBtnW + btnGap, applyY, seqBtnW, btnH);
+	moveCtrl(IDC_HOOKUI_BTN_RELOAD_LUA, applyX + applyBtnW + btnGap + seqBtnW + btnGap, applyY, reloadBtnW, btnH);
+	int hooksY = applyY + btnH + 4;
+	int hooksW = cx - panelX - margin;
 	int hooksH = listTop + listHeight - hooksY; if (hooksH < 40) hooksH = 40;
 	moveCtrl(IDC_HOOKUI_LIST_HOOKS, panelX, hooksY, hooksW, hooksH);
 }
@@ -756,14 +816,30 @@ void HookProcDlg::PopulateModuleList() {
 	}
 	int i = 0;
 	for (PPH_MODULE_LIST_NODE n = head; n != NULL; n = n->Next) {
-		std::wstring baseStr = L"0x" + Hex64((ULONGLONG)n->Base);
-		int idx = m_ModuleList.InsertItem(i, baseStr.c_str());
-		// Size unknown via this path; leave blank for now
-		m_ModuleList.SetItemText(idx, 1, (std::wstring(L"0x") + Hex64((ULONGLONG)n->Size)).c_str());
 		// Extract module name from path
 		std::wstring name = n->Path ? std::wstring(n->Path) : L"";
 		size_t pos = name.find_last_of(L"\\");
 		std::wstring justName = (pos != std::wstring::npos) ? name.substr(pos + 1) : name;
+		// 过滤：关键字非空时，按名称/路径/Base 匹配（不区分大小写）
+		if (!m_moduleFilter.empty()) {
+			std::wstring filterLower;
+			filterLower.reserve(m_moduleFilter.size());
+			for (wchar_t c : m_moduleFilter) filterLower.push_back(towlower(c));
+			std::wstring nameLower, pathLower, baseLower = L"0x" + Hex64((ULONGLONG)n->Base);
+			nameLower.reserve(justName.size());
+			for (wchar_t c : justName) nameLower.push_back(towlower(c));
+			pathLower.reserve(name.size());
+			for (wchar_t c : name) pathLower.push_back(towlower(c));
+			if (nameLower.find(filterLower) == std::wstring::npos
+				&& pathLower.find(filterLower) == std::wstring::npos
+				&& baseLower.find(filterLower) == std::wstring::npos) {
+				continue; // 不匹配则跳过
+			}
+		}
+		std::wstring baseStr = L"0x" + Hex64((ULONGLONG)n->Base);
+		int idx = m_ModuleList.InsertItem(i, baseStr.c_str());
+		// Size unknown via this path; leave blank for now
+		m_ModuleList.SetItemText(idx, 1, (std::wstring(L"0x") + Hex64((ULONGLONG)n->Size)).c_str());
 		m_ModuleList.SetItemText(idx, 2, justName.c_str());
 		m_ModuleList.SetItemText(idx, 3, name.c_str());
 		m_ModuleList.SetItemData(idx, (DWORD_PTR)n->Base);
@@ -800,6 +876,16 @@ int CALLBACK HookProcDlg::ModuleCompare(LPARAM lParam1, LPARAM lParam2, LPARAM l
 	}
 	if (!self->m_sortAscending) r = -r;
 	return r;
+}
+
+// Module 搜索框：实时过滤
+void HookProcDlg::OnEnChangeEditSearchModule()
+{
+	CString text;
+	CWnd* pEdit = GetDlgItem(IDC_HOOKUI_EDIT_SEARCH_MODULE);
+	if (pEdit) pEdit->GetWindowText(text);
+	m_moduleFilter = (LPCWSTR)text;
+	PopulateModuleList();
 }
 
 void HookProcDlg::OnColumnClickModules(NMHDR* pNMHDR, LRESULT* pResult) {
@@ -1030,14 +1116,120 @@ void HookProcDlg::OnCustomDrawModules(NMHDR* pNMHDR, LRESULT* pResult) {
 	{
 		UINT itemIndex = (UINT)pCD->nmcd.dwItemSpec;
 		BOOL isSelected = (m_ModuleList.GetItemState(itemIndex, LVIS_SELECTED) & LVIS_SELECTED) != 0;
+		bool bHit = !m_moduleFilter.empty() && ModuleRowHitsFilter(itemIndex);
 		if (isSelected) {
+			// 选中行沿用系统主题色，保持与 comctl32 v6 一致
 			pCD->clrTextBk = GetSysColor(COLOR_HIGHLIGHT);
 			pCD->clrText = GetSysColor(COLOR_HIGHLIGHTTEXT);
+		}
+		else {
+			// 隔行斑马纹
+			COLORREF rowBk = (itemIndex % 2 == 0) ? RGB(0xFF, 0xFF, 0xFF) : RGB(0xF7, 0xF9, 0xFC);
+			// 命中行优先淡黄（搜索反馈），其次鼠标悬停淡蓝
+			if (bHit) {
+				rowBk = RGB(0xFF, 0xF1, 0xD6);
+			}
+			else if (::GetForegroundWindow() == GetSafeHwnd()) {
+				CPoint pt; ::GetCursorPos(&pt); ScreenToClient(&pt);
+				LVHITTESTINFO hti = { 0 }; hti.pt = pt;
+				if (m_ModuleList.HitTest(&hti) == (int)itemIndex)
+					rowBk = RGB(0xE8, 0xF0, 0xFE);
+			}
+			pCD->clrTextBk = rowBk;
+			pCD->clrText = RGB(0x20, 0x20, 0x20);
+		}
+		// 需要 SUBITEM 阶段做 Name 列命中子串高亮
+		*pResult = (bHit && !isSelected) ? CDRF_NOTIFYSUBITEMDRAW : CDRF_DODEFAULT;
+		return;
+	}
+	case CDDS_SUBITEM | CDDS_ITEMPREPAINT:
+	{
+		int itemIndex = (int)pCD->nmcd.dwItemSpec;
+		// Name 列 = 2（Base=0/Size=1/Name=2/Path=3），命中子串高亮
+		if (pCD->iSubItem == 2 && !m_moduleFilter.empty()
+			&& !(m_ModuleList.GetItemState(itemIndex, LVIS_SELECTED) & LVIS_SELECTED)) {
+			DrawModuleHitSubItem(pCD);
+			*pResult = CDRF_SKIPDEFAULT;
+			return;
 		}
 		*pResult = CDRF_DODEFAULT; return;
 	}
 	}
 	*pResult = CDRF_DODEFAULT;
+}
+
+// 判断 Module 行是否命中当前搜索关键字（Base/Size/Name/Path 任一列，不区分大小写）
+bool HookProcDlg::ModuleRowHitsFilter(int itemIndex) const {
+	if (m_moduleFilter.empty()) return false;
+	std::wstring filterLower;
+	filterLower.reserve(m_moduleFilter.size());
+	for (wchar_t c : m_moduleFilter) filterLower.push_back(towlower(c));
+	for (int col = 0; col < 4; col++) {
+		CString txt = m_ModuleList.GetItemText(itemIndex, col);
+		std::wstring low;
+		low.reserve(txt.GetLength());
+		for (int i = 0; i < txt.GetLength(); ++i)
+			low.push_back(towlower(txt[i]));
+		if (low.find(filterLower) != std::wstring::npos)
+			return true;
+	}
+	return false;
+}
+
+// 把 Name 列文本按命中子串分三段自绘，命中段用黄底高亮
+void HookProcDlg::DrawModuleHitSubItem(NMLVCUSTOMDRAW* pCD) {
+	int itemIndex = (int)pCD->nmcd.dwItemSpec;
+	CDC* pDC = CDC::FromHandle(pCD->nmcd.hdc);
+	CRect rc = pCD->nmcd.rc;
+
+	CString txt = m_ModuleList.GetItemText(itemIndex, pCD->iSubItem);
+	if (txt.GetLength() == 0) return;
+	std::wstring full = txt.GetString();
+	std::wstring low;
+	low.reserve(full.size());
+	for (wchar_t c : full) low.push_back(towlower(c));
+	std::wstring filterLower;
+	filterLower.reserve(m_moduleFilter.size());
+	for (wchar_t c : m_moduleFilter) filterLower.push_back(towlower(c));
+
+	COLORREF rowBk = (itemIndex % 2 == 0) ? RGB(0xFF, 0xFF, 0xFF) : RGB(0xF7, 0xF9, 0xFC);
+	pDC->FillSolidRect(&rc, rowBk);
+
+	size_t pos = low.find(filterLower);
+	if (pos == std::wstring::npos) {
+		pDC->SetBkMode(TRANSPARENT);
+		pDC->SetTextColor(RGB(0x20, 0x20, 0x20));
+		pDC->DrawTextW(full.c_str(), (int)full.size(), &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		return;
+	}
+	const int pad = 3;
+	int x = rc.left + pad;
+	std::wstring pre = full.substr(0, pos);
+	std::wstring hit = full.substr(pos, filterLower.size());
+	std::wstring suf = full.substr(pos + filterLower.size());
+
+	if (!pre.empty()) {
+		pDC->SetBkMode(TRANSPARENT);
+		pDC->SetTextColor(RGB(0x20, 0x20, 0x20));
+		CRect r = rc; r.left = x;
+		pDC->DrawTextW(pre.c_str(), (int)pre.size(), &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		x += pDC->GetTextExtent(pre.c_str(), (int)pre.size()).cx;
+	}
+	if (!hit.empty()) {
+		int w = pDC->GetTextExtent(hit.c_str(), (int)hit.size()).cx;
+		CRect hr(x, rc.top, x + w, rc.bottom);
+		pDC->FillSolidRect(&hr, RGB(0xFF, 0xE3, 0x8A));
+		pDC->SetBkMode(TRANSPARENT);
+		pDC->SetTextColor(RGB(0x40, 0x2D, 0x00));
+		pDC->DrawTextW(hit.c_str(), (int)hit.size(), &hr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		x += w;
+	}
+	if (!suf.empty()) {
+		pDC->SetBkMode(TRANSPARENT);
+		pDC->SetTextColor(RGB(0x20, 0x20, 0x20));
+		CRect r = rc; r.left = x;
+		pDC->DrawTextW(suf.c_str(), (int)suf.size(), &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+	}
 }
 
 ULONGLONG HookProcDlg::ParseAddressText(const std::wstring& input, bool& ok) const {
@@ -1057,6 +1249,15 @@ ULONGLONG HookProcDlg::ParseAddressText(const std::wstring& input, bool& ok) con
 	wchar_t* end = nullptr; ULONGLONG v = wcstoull(stripped.c_str(), &end, 16); if (end && *end == 0) { ok = true; return v; } return 0ULL;
 }
 bool HookProcDlg::HookCommonCode(DWORD64 module_base, DWORD module_offset,std::wstring hook_code_path,std::wstring export_func_name) {
+	LARGE_INTEGER freq, t0, t1;
+	QueryPerformanceFrequency(&freq);
+	QueryPerformanceCounter(&t0);
+	auto elapsedMs = [&]() -> double {
+		QueryPerformanceCounter(&t1);
+		return (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+	};
+	LOG_UI(m_services, L"[HookCommonCode] ENTER base=0x%llx offset=0x%lx path=%ls (t=0.000ms)\n",
+		(unsigned long long)module_base, module_offset, hook_code_path.c_str());
 	// check export exist
 	char ansi_exportToCheck[MAX_PATH] = { 0 };
 	DWORD hook_code_offset = 0;
@@ -1131,26 +1332,32 @@ bool HookProcDlg::HookCommonCode(DWORD64 module_base, DWORD module_offset,std::w
 	DWORD64 hook_code_dll_base = 0;
 	// Signal master DLL (via IHookServices) to load the selected DLL inside target process
 	if (m_services) {
+		LOG_UI(m_services, L"[ApplyHook] BEFORE InjectTrampoline#1 path=%ls (t=%.3fms)\n", pathToInject.c_str(), elapsedMs());
 		if (!m_services->InjectTrampoline(m_pid, pathToInject.c_str())) {
+			LOG_UI(m_services, L"[ApplyHook] InjectTrampoline#1 FAILED (t=%.3fms)\n", elapsedMs());
 			LOG_UI_E(m_services, L"InjectTrampoline failed for pid=%u path=%s\n", m_pid, pathToInject.c_str());
 			MessageBox(L"Failed to request master DLL to load selected DLL. Check logs.", L"Hook", MB_OK | MB_ICONERROR);
 			return false;
 		}
 		LOG_UI(m_services, L"HookCode injection signaled pid=%u path=%s\n", m_pid, pathToInject.c_str());
+		LOG_UI(m_services, L"[ApplyHook] BEFORE polling HookCode module (t=%.3fms)\n", elapsedMs());
 		// check if HookCode injected
 
 			// Poll up to 5 seconds (50 * 100ms) for trampoline module presence.
 		const int maxIterations = 50;
-	
-	
+
+
 		for (int iter = 0; iter < maxIterations && !hook_code_dll_base; ++iter) {
+			if (iter % 10 == 0)
+				LOG_UI(m_services, L"[ApplyHook] poll iter=%d/%d (t=%.3fms)\n", iter + 1, maxIterations, elapsedMs());
 			if(!m_services->GetModuleBase(m_pid, temp_hook_code_dll_name, &hook_code_dll_base)){
 				LOG_UI_E(m_services, L"faile to call GetModuleBase, Pid=%u, Module=%s\n", m_pid, temp_hook_code_dll_name);
-				MessageBox(L"faile to call GetModuleBase", L"Hook", MB_OK | MB_ICONERROR);
+				MessageBox(L"faile to call GetModuleBase", L"Hook", MB_ICONERROR);
 				return false;
 			}
 			if (!hook_code_dll_base) Sleep(100);
 		}
+		LOG_UI(m_services, L"[ApplyHook] AFTER polling HookCode base=0x%llx iter_done (t=%.3fms)\n", (unsigned long long)hook_code_dll_base, elapsedMs());
 		if (!hook_code_dll_base) {
 			LOG_UI_E(m_services, L"faile to load hookcode dll: %s\n", hook_code_path.c_str());
 			MessageBox(L"faile to load hookcode dll", L"Hook", MB_OK | MB_ICONERROR);
@@ -1256,6 +1463,15 @@ bool HookProcDlg::HookCommonCode(DWORD64 module_base, DWORD module_offset,std::w
 }
 
 bool HookProcDlg::HookCommonCodeLua(DWORD64 module_base, DWORD module_offset, std::wstring script_path, std::wstring handler_name) {
+	LARGE_INTEGER freq, t0, t1;
+	QueryPerformanceFrequency(&freq);
+	QueryPerformanceCounter(&t0);
+	auto elapsedMs = [&]() -> double {
+		QueryPerformanceCounter(&t1);
+		return (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+	};
+	LOG_UI(m_services, L"[HookCommonCodeLua] ENTER base=0x%llx offset=0x%lx script=%ls (t=0.000ms)\n",
+		(unsigned long long)module_base, module_offset, script_path.c_str());
 	bool is64 = false;
 	m_services->IsProcess64(m_pid, is64);
 
@@ -1271,7 +1487,9 @@ bool HookProcDlg::HookCommonCodeLua(DWORD64 module_base, DWORD module_offset, st
 	else {
 		LOG_UI(m_services, L"HookCommonCodeLua: LuaEngine.dll not loaded, requesting injection (pid %u)\n", m_pid);
 		
+		LOG_UI(m_services, L"[ApplyHook] BEFORE InjectTrampoline#2 (lua) path=%ls (t=%.3fms)\n", luaEngineFullPath.c_str(), elapsedMs());
 		bool injected = m_services->InjectTrampoline(m_pid, luaEngineFullPath.c_str());
+		LOG_UI(m_services, L"[ApplyHook] AFTER InjectTrampoline#2 (lua) injected=%d (t=%.3fms)\n", (int)injected, elapsedMs());
 		LOG_UI(m_services, L"HookCommonCodeLua: %s inject result: %s\n", is64 ? LUA_ENGINE_DLL_X64 : LUA_ENGINE_DLL_Win32, injected ? L"success" : L"failure");
 		if (injected) {
 			const int maxIter = 50;
@@ -1423,6 +1641,14 @@ bool HookProcDlg::HookCommonCodeLua(DWORD64 module_base, DWORD module_offset, st
 }
 
 void HookProcDlg::OnBnClickedApplyHook() {
+	LARGE_INTEGER freq, t0, t1;
+	QueryPerformanceFrequency(&freq);
+	QueryPerformanceCounter(&t0);
+	auto elapsedMs = [&]() -> double {
+		QueryPerformanceCounter(&t1);
+		return (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+	};
+	LOG_UI(m_services, L"[OnBnClickedApplyHook] ENTER pid=%u (t=0.000ms)\n", m_pid);
 	// If the target process no longer exists, close this modeless dialog to avoid acting on a dead PID.
 	bool procFound = false;
 	bool rehook = false;

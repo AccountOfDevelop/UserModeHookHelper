@@ -16,3 +16,5 @@
 // Apply Hook Sequence button (replaces default IDCANCEL id to avoid close-icon conflicts)
 #define IDC_HOOKUI_BTN_APPLY_SEQ    5113
 #define IDC_HOOKUI_BTN_RELOAD_LUA  5114
+// Module search edit box (常驻过滤输入框)
+#define IDC_HOOKUI_EDIT_SEARCH_MODULE  5115

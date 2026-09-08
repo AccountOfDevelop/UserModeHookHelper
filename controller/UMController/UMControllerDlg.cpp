@@ -122,6 +122,7 @@ void CUMControllerDlg::DoDataExchange(CDataExchange* pDX)
 {
 	CDialogEx::DoDataExchange(pDX);
 	DDX_Control(pDX, IDC_LIST_PROC, m_ProcListCtrl);
+	DDX_Control(pDX, IDC_STATIC_STATS, m_StatsText);
 }
 
 void CUMControllerDlg::OnToggleGlobalHookMode() {
@@ -330,6 +331,7 @@ BEGIN_MESSAGE_MAP(CUMControllerDlg, CDialogEx)
 	ON_EN_CHANGE(IDC_EDIT_SEARCH, &CUMControllerDlg::OnEnChangeEditSearch)
 	ON_NOTIFY(NM_RCLICK, IDC_LIST_PROC, &CUMControllerDlg::OnNMRClickListProc)
 	ON_NOTIFY(NM_DBLCLK, IDC_LIST_PROC, &CUMControllerDlg::OnNMDblclkListProc)
+	ON_NOTIFY(NM_CUSTOMDRAW, IDC_LIST_PROC, &CUMControllerDlg::OnNMCustomdrawListProc)
 	ON_NOTIFY(LVN_COLUMNCLICK, IDC_LIST_PROC, &CUMControllerDlg::OnLvnColumnclickListProc)
 	ON_MESSAGE(WM_APP_UPDATE_PROCESS, &CUMControllerDlg::OnUpdateProcess)
 	ON_WM_DESTROY()
@@ -437,9 +439,19 @@ public:
 	}
 	bool InjectTrampoline(DWORD targetPid, const wchar_t* fullDllPath) override {
 		DWORD timeoutMs = TRAMPOLINE_INJECTION_TIMEOUT;
-	
+		LARGE_INTEGER freq, t0, t1;
+		QueryPerformanceFrequency(&freq);
+		QueryPerformanceCounter(&t0);
+		auto elapsedMs = [&]() -> double {
+			QueryPerformanceCounter(&t1);
+			return (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart;
+		};
+
+		LOG_CTRL_ETW(L"[InjectTrampoline] ENTER pid=%u dll=%ls timeoutMs=%lu (t=%.3fms)\n",
+			targetPid, fullDllPath ? fullDllPath : L"<null>", timeoutMs, elapsedMs());
+
 		if (targetPid == 0 || !fullDllPath || *fullDllPath == L'\0') {
-			LOG_CTRL_ETW_E(L"InjectTrampoline: invalid args pid=%u\n", targetPid);
+			LOG_CTRL_ETW_E(L"[InjectTrampoline] invalid args pid=%u (t=%.3fms)\n", targetPid, elapsedMs());
 			return false;
 		}
 
@@ -457,58 +469,63 @@ public:
 	
 		HANDLE hWaitEvent = CreateEventW(NULL, FALSE, FALSE, eventName);
 		if (!hWaitEvent) {
-			LOG_CTRL_ETW_E(L"InjectTrampoline: failed to create wait event (err=%lu)\n", GetLastError());
+			LOG_CTRL_ETW_E(L"[InjectTrampoline] CreateEventW FAILED err=%lu (t=%.3fms)\n", GetLastError(), elapsedMs());
 			return false;
 		}
+		LOG_CTRL_ETW(L"[InjectTrampoline] event created name=%ls (t=%.3fms)\n", eventName, elapsedMs());
 
 	
+		LOG_CTRL_ETW(L"[InjectTrampoline] BEFORE IPC_SendInject (t=%.3fms)\n", elapsedMs());
 		if (!IPC_SendInject(targetPid, fullDllPath)) {
-			LOG_CTRL_ETW_E(L"InjectTrampoline: IPC_SendInject failed (err=%lu)\n", GetLastError());
+			LOG_CTRL_ETW_E(L"[InjectTrampoline] IPC_SendInject FAILED err=%lu (t=%.3fms)\n", GetLastError(), elapsedMs());
 			CloseHandle(hWaitEvent);
 			return false;
 		}
+		LOG_CTRL_ETW(L"[InjectTrampoline] AFTER IPC_SendInject (t=%.3fms)\n", elapsedMs());
 
 		
 		if (timeoutMs > 0) {
-			LOG_CTRL_ETW(L"InjectTrampoline: waiting for injection confirmation...\n");
+			LOG_CTRL_ETW(L"[InjectTrampoline] BEFORE WaitForSingleObject timeoutMs=%lu (t=%.3fms)\n", timeoutMs, elapsedMs());
 
 			DWORD waitResult = WaitForSingleObject(hWaitEvent, timeoutMs);
+			LOG_CTRL_ETW(L"[InjectTrampoline] AFTER WaitForSingleObject result=%lu (t=%.3fms)\n", waitResult, elapsedMs());
 			CloseHandle(hWaitEvent);
 
 			if (waitResult == WAIT_OBJECT_0) {
-				LOG_CTRL_ETW(L"InjectTrampoline: confirmed success pid=%u\n", targetPid);
+				LOG_CTRL_ETW(L"[InjectTrampoline] EXIT success via event pid=%u (t=%.3fms)\n", targetPid, elapsedMs());
 				return true;
 			}
 			else if (waitResult == WAIT_TIMEOUT) {
-				LOG_CTRL_ETW(L"InjectTrampoline: timeout (%lu ms) pid=%u - falling back to polling\n",
-					timeoutMs, targetPid);
+				LOG_CTRL_ETW(L"[InjectTrampoline] WAIT_TIMEOUT (%lu ms) pid=%u - falling back to polling (t=%.3fms)\n",
+					timeoutMs, targetPid, elapsedMs());
 			}
 			else {
-				LOG_CTRL_ETW_E(L"InjectTrampoline: wait failed (err=%lu), falling back to polling\n", GetLastError());
+				LOG_CTRL_ETW_E(L"[InjectTrampoline] WAIT FAILED err=%lu, falling back to polling (t=%.3fms)\n", GetLastError(), elapsedMs());
 			}
 		}
 		else {
 			CloseHandle(hWaitEvent);
-			LOG_CTRL_ETW(L"InjectTrampoline: signal sent (no wait) pid=%u\n", targetPid);
+			LOG_CTRL_ETW(L"[InjectTrampoline] signal sent (no wait) pid=%u (t=%.3fms)\n", targetPid, elapsedMs());
 			return true;
 		}
 
 
-		LOG_CTRL_ETW(L"InjectTrampoline: using fallback polling for pid=%u\n", targetPid);
+		LOG_CTRL_ETW(L"[InjectTrampoline] using fallback polling for pid=%u (t=%.3fms)\n", targetPid, elapsedMs());
 
 		std::wstring trampName = dllName;
 		DWORD64 trampoline_dll_base = 0;
 		const int maxIterations = 50;
 
 		for (int iter = 0; iter < maxIterations; ++iter) {
+			LOG_CTRL_ETW(L"[InjectTrampoline] poll iter=%d/%d (t=%.3fms)\n", iter + 1, maxIterations, elapsedMs());
 			if (GetModuleBase(targetPid, trampName.c_str(), &trampoline_dll_base) && trampoline_dll_base != 0) {
-				LOG_CTRL_ETW(L"InjectTrampoline: detected via polling after %d iterations\n", iter + 1);
+				LOG_CTRL_ETW(L"[InjectTrampoline] detected via polling after %d iterations (t=%.3fms)\n", iter + 1, elapsedMs());
 				return true;
 			}
 			Sleep(100);
 		}
 
-		LOG_CTRL_ETW(L"InjectTrampoline: polling timeout pid=%u\n", targetPid);
+		LOG_CTRL_ETW(L"[InjectTrampoline] EXIT polling timeout pid=%u (t=%.3fms)\n", targetPid, elapsedMs());
 		return false;
 	}
 	bool  GetFullImageNtPathByPID(DWORD pid, std::wstring& outNtPath) {
@@ -735,7 +752,7 @@ BOOL CUMControllerDlg::OnInitDialog()
 	m_ProcListCtrl.InsertColumn(3, L"HookState", LVCFMT_LEFT, 120);
 	m_ProcListCtrl.InsertColumn(4, L"NT Path", LVCFMT_LEFT, 400);
 	m_ProcListCtrl.InsertColumn(5, L"Start Params", LVCFMT_LEFT, 300);
-	m_ProcListCtrl.SetExtendedStyle(LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
+	m_ProcListCtrl.SetExtendedStyle(LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
 
 	// (About moved to Help menu; removed system menu insertion)
 
@@ -869,7 +886,7 @@ BOOL CUMControllerDlg::OnInitDialog()
 				// Convert .patchseq to .hookseq
 				std::wstring hookSeqPath;
 				if (!InstantHookManager::ConvertPatchSeqToHookSeq(patchSeqPath.c_str(), hookSeqPath)) {
-					LOG_CTRL_ETW_E(L"Failed to convert .patchseq to .hookseq for processHash=%llx\n", processFnvHash);
+					LOG_CTRL_ETW_E(L"Failed to convert .patchseq to .hookseq for processHash=%llx, sequence file path=%s\n", processFnvHash, patchSeqPath.c_str());
 					continue;
 				}
 
@@ -1333,22 +1350,29 @@ void CUMControllerDlg::OnSize(UINT nType, int cx, int cy) {
 	const int searchHeight = 24;
 	const int searchSpacing = 6; // space below search box
 	const int progressHeight = 20;
+	const int statusHeight = 16; // bottom status text row
 	CRect client; GetClientRect(&client);
 	bool progressVisible = m_StartupInProgress && m_StartupProgress.GetSafeHwnd() && m_StartupProgress.IsWindowVisible();
 
 	int topY = margin; // search box top
 	int listTop = topY + searchHeight + searchSpacing;
-	int listBottom = client.bottom - margin;
+	int statusTop = client.bottom - margin - statusHeight;
 
 	if (progressVisible) {
 		int progressWidth = cx / 3; if (progressWidth < 150) progressWidth = 150; else if (progressWidth > 300) progressWidth = 300;
 		int pctWidth = 50;
 		int progressY = client.bottom - progressHeight - margin;
-		listBottom = progressY - margin; // leave gap above progress bar
+		statusTop = progressY - margin - statusHeight; // status text sits above progress bar
 		// Position progress controls
 		if (m_StartupProgress.GetSafeHwnd()) m_StartupProgress.MoveWindow(margin, progressY, progressWidth, progressHeight);
 		if (m_StartupPct.GetSafeHwnd()) m_StartupPct.MoveWindow(margin + progressWidth + 6, progressY, pctWidth, progressHeight);
 	}
+
+	// Bottom status line (process count / filter hits)
+	if (m_StatsText.GetSafeHwnd())
+		m_StatsText.MoveWindow(margin, statusTop, cx - 2 * margin, statusHeight + 2);
+
+	int listBottom = statusTop - margin;
 
 	// Position search box on the RIGHT side, but make it much narrower per user request.
 	// Previous heuristic used ~35% of width; now we take one fourth of that prior width.
@@ -1516,6 +1540,7 @@ void CUMControllerDlg::FilterProcessList(const std::wstring& filter) {
 	std::wstring filterLower;
 	filterLower.reserve(filter.size());
 	for (wchar_t c : filter) filterLower.push_back(towlower(c));
+	m_CurrentFilterLower = filterLower;
 
 	auto all = PM_GetAll();
 	for (size_t idx = 0; idx < all.size(); idx++) {
@@ -1565,6 +1590,7 @@ void CUMControllerDlg::FilterProcessList(const std::wstring& filter) {
 			i++;
 		}
 	}
+	UpdateStatsText();
 }
 
 void CUMControllerDlg::LoadProcessList() {
@@ -1726,6 +1752,7 @@ void CUMControllerDlg::LoadProcessList() {
 		m_MasterDllScannerStarted = true;
 	}
 	// Enumeration complete; mark startup UI done now.
+	UpdateStatsText();
 	CompleteStartupUI();
 }
 
@@ -2092,6 +2119,153 @@ void CUMControllerDlg::OnEnChangeEditSearch()
 	GetDlgItemText(IDC_EDIT_SEARCH, text);
 	m_CurrentFilterString = text.GetString();
 	FilterProcessList(text.GetString());
+}
+
+// ---- Process list visual polish (NM_CUSTOMDRAW) ----
+
+void CUMControllerDlg::OnNMCustomdrawListProc(NMHDR* pNMHDR, LRESULT* pResult)
+{
+	NMLVCUSTOMDRAW* pLVCD = reinterpret_cast<NMLVCUSTOMDRAW*>(pNMHDR);
+	*pResult = CDRF_DODEFAULT;
+
+	switch (pLVCD->nmcd.dwDrawStage) {
+	case CDDS_PREPAINT:
+		*pResult = CDRF_NOTIFYITEMDRAW;
+		return;
+	case CDDS_ITEMPREPAINT: {
+		int nItem = (int)pLVCD->nmcd.dwItemSpec;
+		bool bSelected = (pLVCD->nmcd.uItemState & CDIS_SELECTED) != 0;
+		// Selected rows keep the system theme selection color.
+		if (!bSelected) {
+			COLORREF rowBk = (nItem % 2 == 0) ? RGB(0xFF, 0xFF, 0xFF) : RGB(0xF7, 0xF9, 0xFC);
+			// 命中行优先于 hover，用淡黄色提示搜索结果
+			if (!m_CurrentFilterString.empty() && RowHitsFilter(nItem)) {
+				rowBk = RGB(0xFF, 0xF1, 0xD6);
+			}
+			else if (::GetForegroundWindow() == GetSafeHwnd()) {
+				CPoint pt;
+				GetCursorPos(&pt);
+				ScreenToClient(&pt);
+				LVHITTESTINFO hti = { 0 };
+				hti.pt = pt;
+				if (m_ProcListCtrl.HitTest(&hti) == nItem)
+					rowBk = RGB(0xE8, 0xF0, 0xFE); // hover 高亮
+			}
+			pLVCD->clrTextBk = rowBk;
+			pLVCD->clrText = RGB(0x20, 0x20, 0x20);
+		}
+		*pResult = CDRF_NOTIFYSUBITEMDRAW;
+		return;
+	}
+	case CDDS_SUBITEM | CDDS_ITEMPREPAINT: {
+		int nItem = (int)pLVCD->nmcd.dwItemSpec;
+		int nCol = (int)pLVCD->iSubItem;
+		// 名称列命中子串高亮
+		if (nCol == 0 && !m_CurrentFilterString.empty() && SubItemHasHit(nItem, nCol)) {
+			DrawHitSubItem(pLVCD);
+			*pResult = CDRF_SKIPDEFAULT;
+		}
+		return;
+	}
+	default:
+		return;
+	}
+}
+
+bool CUMControllerDlg::RowHitsFilter(int nItem) const
+{
+	if (m_CurrentFilterLower.empty()) return false;
+	for (int c = 0; c <= 5; c++) {
+		CString txt = m_ProcListCtrl.GetItemText(nItem, c);
+		std::wstring low;
+		low.reserve(txt.GetLength());
+		for (int i = 0; i < txt.GetLength(); ++i)
+			low.push_back(towlower(txt[i]));
+		if (low.find(m_CurrentFilterLower) != std::wstring::npos)
+			return true;
+	}
+	return false;
+}
+
+bool CUMControllerDlg::SubItemHasHit(int nItem, int nCol) const
+{
+	if (m_CurrentFilterLower.empty()) return false;
+	CString txt = m_ProcListCtrl.GetItemText(nItem, nCol);
+	std::wstring low;
+	low.reserve(txt.GetLength());
+	for (int i = 0; i < txt.GetLength(); ++i)
+		low.push_back(towlower(txt[i]));
+	return low.find(m_CurrentFilterLower) != std::wstring::npos;
+}
+
+void CUMControllerDlg::DrawHitSubItem(NMLVCUSTOMDRAW* pLVCD)
+{
+	int nItem = (int)pLVCD->nmcd.dwItemSpec;
+	int nCol = (int)pLVCD->iSubItem;
+	CDC* pDC = CDC::FromHandle(pLVCD->nmcd.hdc);
+	CRect rc = pLVCD->nmcd.rc;
+
+	CString txt = m_ProcListCtrl.GetItemText(nItem, nCol);
+	if (txt.GetLength() == 0) return;
+	const wchar_t* szAll = txt.GetString();
+	std::wstring full(szAll);
+	std::wstring low;
+	low.reserve(full.size());
+	for (wchar_t c : full) low.push_back(towlower(c));
+
+	COLORREF rowBk = (nItem % 2 == 0) ? RGB(0xFF, 0xFF, 0xFF) : RGB(0xF7, 0xF9, 0xFC);
+	if (RowHitsFilter(nItem)) rowBk = RGB(0xFF, 0xF1, 0xD6);
+	pDC->FillSolidRect(&rc, rowBk);
+
+	size_t pos = low.find(m_CurrentFilterLower);
+	if (m_CurrentFilterLower.empty() || pos == std::wstring::npos) {
+		pDC->SetBkMode(TRANSPARENT);
+		pDC->SetTextColor(RGB(0x20, 0x20, 0x20));
+		pDC->DrawTextW(full.c_str(), (int)full.size(), &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		return;
+	}
+
+	const int pad = 3;
+	int x = rc.left + pad;
+	std::wstring pre = full.substr(0, pos);
+	std::wstring hit = full.substr(pos, m_CurrentFilterLower.size());
+	std::wstring suf = full.substr(pos + m_CurrentFilterLower.size());
+
+	if (!pre.empty()) {
+		pDC->SetBkMode(TRANSPARENT);
+		pDC->SetTextColor(RGB(0x20, 0x20, 0x20));
+		CRect r = rc; r.left = x;
+		pDC->DrawTextW(pre.c_str(), (int)pre.size(), &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		x += pDC->GetTextExtent(pre.c_str(), (int)pre.size()).cx;
+	}
+	if (!hit.empty()) {
+		int w = pDC->GetTextExtent(hit.c_str(), (int)hit.size()).cx;
+		CRect hr(x, rc.top, x + w, rc.bottom);
+		pDC->FillSolidRect(&hr, RGB(0xFF, 0xE3, 0x8A));
+		pDC->SetBkMode(TRANSPARENT);
+		pDC->SetTextColor(RGB(0x40, 0x2D, 0x00));
+		pDC->DrawTextW(hit.c_str(), (int)hit.size(), &hr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+		x += w;
+	}
+	if (!suf.empty()) {
+		pDC->SetBkMode(TRANSPARENT);
+		pDC->SetTextColor(RGB(0x20, 0x20, 0x20));
+		CRect r = rc; r.left = x;
+		pDC->DrawTextW(suf.c_str(), (int)suf.size(), &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+	}
+}
+
+void CUMControllerDlg::UpdateStatsText()
+{
+	if (!m_StatsText.GetSafeHwnd()) return;
+	size_t total = PM_GetAll().size();
+	int shown = m_ProcListCtrl.GetItemCount();
+	CString s;
+	if (m_CurrentFilterString.empty())
+		s.Format(L"%d processes", shown);
+	else
+		s.Format(L"Showing %d of %zu", shown, total);
+	m_StatsText.SetWindowText(s);
 }
 
 bool CUMControllerDlg::CheckHookList(const std::wstring& imagePath) {

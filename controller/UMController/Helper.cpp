@@ -297,7 +297,7 @@ bool Helper::UMHH_ObCallback_DriverCheck() {
 	DWORD fa = GetFileAttributesW(infPath.c_str()); if (fa == INVALID_FILE_ATTRIBUTES) { LOG_CTRL_ETW_E(L"UMHH_ObCallback_DriverCheck: INF not found at %s\n", infPath.c_str()); CloseServiceHandle(scm); return false; }
 	HMODULE hNewdev = LoadLibraryW(L"newdev.dll"); if (!hNewdev) { LOG_CTRL_ETW_E(L"UMHH_ObCallback_DriverCheck: Failed to load newdev.dll: %lu\n", GetLastError()); CloseServiceHandle(scm); return false; }
 	typedef BOOL(WINAPI* PFN_DiInstallDriverW)(HWND, PCWSTR, DWORD, PBOOL); PFN_DiInstallDriverW pDiInstall = (PFN_DiInstallDriverW)GetProcAddress(hNewdev, "DiInstallDriverW"); if (!pDiInstall) { LOG_CTRL_ETW_E(L"UMHH_ObCallback_DriverCheck: DiInstallDriverW not found in newdev.dll\n"); FreeLibrary(hNewdev); CloseServiceHandle(scm); return false; }
-	BOOL needReboot = FALSE; BOOL installed = pDiInstall(NULL, infPath.c_str(), 0, &needReboot); if (!installed) { LOG_CTRL_ETW_E(L"UMHH_ObCallback_DriverCheck: DiInstallDriverW failed for %s: %lu\n", infPath.c_str(), GetLastError()); FreeLibrary(hNewdev); CloseServiceHandle(scm); return false; }
+	BOOL needReboot = FALSE; BOOL installed = pDiInstall(NULL, infPath.c_str(), 0, &needReboot); if (!installed) { LOG_CTRL_ETW_E(L"UMHH_ObCallback_DriverCheck: DiInstallDriverW failed for %s: 0x%x\n", infPath.c_str(), GetLastError()); FreeLibrary(hNewdev); CloseServiceHandle(scm); return false; }
 	LOG_CTRL_ETW(L"UMHH_ObCallback_DriverCheck: DiInstallDriverW succeeded for %s (needReboot=%d)\n", infPath.c_str(), (int)needReboot); FreeLibrary(hNewdev);
 
 	svc = OpenServiceW(scm, svcName, desiredAccess | SERVICE_QUERY_CONFIG | SERVICE_CHANGE_CONFIG);

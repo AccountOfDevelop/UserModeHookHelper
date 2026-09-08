@@ -43,6 +43,10 @@ protected:
     DECLARE_MESSAGE_MAP()
 private:
     void PopulateModuleList();
+    std::wstring m_moduleFilter; // 当前 Module 列表过滤关键字（空=不过滤）
+    bool ModuleRowHitsFilter(int itemIndex) const;
+    void DrawModuleHitSubItem(NMLVCUSTOMDRAW* pCD);
+    afx_msg void OnEnChangeEditSearchModule();
     bool GetSelectedModule(std::wstring& name, ULONGLONG& base) const;
     ULONGLONG ParseAddressText(const std::wstring& text, bool& ok) const;
     void FreeModuleRows();

@@ -80,6 +80,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="README.md" />
+    <None Include="HookUI.manifest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\HookCoreLib\HookCoreLib.vcxproj">

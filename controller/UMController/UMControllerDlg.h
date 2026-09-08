@@ -65,6 +65,7 @@ public:
 
 
 	afx_msg void OnEnChangeEditSearch();
+	afx_msg void OnNMCustomdrawListProc(NMHDR *pNMHDR, LRESULT *pResult);
 	afx_msg void OnNMRClickListProc(NMHDR *pNMHDR, LRESULT *pResult);
 	afx_msg void OnLvnColumnclickListProc(NMHDR *pNMHDR, LRESULT *pResult);
     afx_msg LRESULT OnUpdateProcess(WPARAM wParam, LPARAM lParam);
@@ -97,7 +98,9 @@ private:
 	
 	Filter m_Filter;
 	CListCtrl m_ProcListCtrl;
+	CStatic m_StatsText;
 	std::wstring m_CurrentFilterString;
+	std::wstring m_CurrentFilterLower;
 	CProgressCtrl m_StartupProgress;
 	DWORD m_NtCreateThreadExSyscallNum;
 	CStatic m_StartupPct;
@@ -192,4 +195,9 @@ private:
 	void FinishStartupIfDone(); // persistence only (no UI)
 	void CompleteStartupUI(); // UI enable/hide after enumeration completes
 	LRESULT OnPostEnumCleanup(WPARAM, LPARAM);
+	// Process list visual polish
+	void UpdateStatsText();
+	bool RowHitsFilter(int nItem) const;
+	bool SubItemHasHit(int nItem, int nCol) const;
+	void DrawHitSubItem(NMLVCUSTOMDRAW* pLVCD);
 };

@@ -1529,6 +1529,7 @@
 #define IDC_HOOKUI_LIST_HOOKS           5110
 #define IDC_HOOKUI_STATIC_EXPORT        5111
 #define IDC_HOOKUI_EDIT_EXPORT          5112
+#define IDC_HOOKUI_EDIT_SEARCH_MODULE   5115
 #define CS_BYTEALIGNWINDOW              0x2000
 #define TBSTYLE_CUSTOMERASE             0x2000
 #define RBS_AUTOSIZE                    0x00002000

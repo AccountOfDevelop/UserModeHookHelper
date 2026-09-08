@@ -82,6 +82,7 @@
 #define IDC_PROGRESS_STARTUP      1017
 #define IDC_STATIC_STARTUP_PCT     1018
 #define IDC_STATIC_HINT           1019
+#define IDC_STATIC_STATS          1021
 
 
 // About dialog hyperlink control
