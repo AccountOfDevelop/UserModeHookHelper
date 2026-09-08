@@ -1531,8 +1531,10 @@ void CUMControllerDlg::FilterProcessList(const std::wstring& filter) {
 			for (wchar_t c : cl) cmdlineLower.push_back(towlower(c));
 		}
 
+		std::wstring pidStr = std::to_wstring(all[idx].pid);
 		bool match = filter.empty()
 			|| nameLower.find(filterLower) != std::wstring::npos
+			|| pidStr.find(filterLower) != std::wstring::npos
 			|| (!cmdlineLower.empty() && cmdlineLower.find(filterLower) != std::wstring::npos);
 
 		if (match) {
@@ -1790,13 +1792,19 @@ LRESULT CUMControllerDlg::OnUpdateProcess(WPARAM wParam, LPARAM lParam) {
 				showNow = true;
 			}
 			else {
-				// 启动参数参与过滤：cmdline 为空或 "N/A"(占位) 时跳过
-				const std::wstring &cl = entry.cmdline;
-				if (!cl.empty() && cl != L"N/A") {
-					std::wstring clLower;
-					clLower.reserve(cl.size());
-					for (wchar_t c : cl) clLower.push_back(towlower(c));
-					if (clLower.find(filterLower) != std::wstring::npos) showNow = true;
+				// PID 参与过滤
+				if (std::to_wstring(pid).find(filterLower) != std::wstring::npos) {
+					showNow = true;
+				}
+				else {
+					// 启动参数参与过滤：cmdline 为空或 "N/A"(占位) 时跳过
+					const std::wstring &cl = entry.cmdline;
+					if (!cl.empty() && cl != L"N/A") {
+						std::wstring clLower;
+						clLower.reserve(cl.size());
+						for (wchar_t c : cl) clLower.push_back(towlower(c));
+						if (clLower.find(filterLower) != std::wstring::npos) showNow = true;
+					}
 				}
 			}
 		}
@@ -1873,13 +1881,19 @@ LRESULT CUMControllerDlg::OnUpdateProcess(WPARAM wParam, LPARAM lParam) {
 					showNow = true;
 				}
 				else {
-					// 启动参数参与过滤：cmdline 为空或 "N/A"(占位) 时跳过
-					const std::wstring &cl = e.cmdline;
-					if (!cl.empty() && cl != L"N/A") {
-						std::wstring clLower;
-						clLower.reserve(cl.size());
-						for (wchar_t c : cl) clLower.push_back(towlower(c));
-						if (clLower.find(filterLower) != std::wstring::npos) showNow = true;
+					// PID 参与过滤
+					if (std::to_wstring(pid).find(filterLower) != std::wstring::npos) {
+						showNow = true;
+					}
+					else {
+						// 启动参数参与过滤：cmdline 为空或 "N/A"(占位) 时跳过
+						const std::wstring &cl = e.cmdline;
+						if (!cl.empty() && cl != L"N/A") {
+							std::wstring clLower;
+							clLower.reserve(cl.size());
+							for (wchar_t c : cl) clLower.push_back(towlower(c));
+							if (clLower.find(filterLower) != std::wstring::npos) showNow = true;
+						}
 					}
 				}
 			}
