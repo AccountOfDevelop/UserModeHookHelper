@@ -18,6 +18,7 @@
 #include "UMController.h" // for app
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 #include "IPC.h"
 #include "RemoveHookDlg.h"
 #include "RemoveEarlyBreakDlg.h"
@@ -795,6 +796,11 @@ BOOL CUMControllerDlg::OnInitDialog()
 				Helper::Fatal(L"UMHH service" SERVICE_NAME L" is not running");
 			}
 		}
+
+		// Load optional KernelOffsets.txt (next to exe) into the driver registry
+		// key so KernelOffsets.c can pick up per-build offsets without rebuilding.
+		// Missing file is a no-op; the driver falls back to its static table.
+		Helper::InstallKernelOffsetsConfigFromFile();
 	}
 	
 	// resolve NtCreateThreadEx syscal number
@@ -1145,6 +1151,66 @@ BOOL CUMControllerDlg::OnInitDialog()
 	// the kernel for authoritative information (e.g., WoW64 checks).
 	Helper::SetFilterInstance(&m_Filter);
 	Helper::SetNtCreateThreadExSyscallNum(m_NtCreateThreadExSyscallNum);
+
+	// Verify the current OS build is covered by KernelOffsets.txt. The build
+	// number is queried through the driver (same DriverCtx the kernel side
+	// uses when consuming the offsets). Uncovered build = fatal config gap.
+	{
+		ULONG osvMajor = 0, osvMinor = 0, osvBuild = 0;
+		if (m_Filter.FLTCOMM_GetOsVersion(osvMajor, osvMinor, osvBuild)) {
+			LOG_CTRL_ETW(L"driver reports OS version %lu.%lu build=%lu\n", osvMajor, osvMinor, osvBuild);
+			if (!Helper::KernelOffsetsConfigHasBuild(osvBuild)) {
+				LOG_CTRL_ETW_E(L"build %lu not covered by KernelOffsets config, exiting\n", osvBuild);
+				CString tip;
+				tip.Format(L"OS build %lu is not configured in KernelOffsets.txt\n\n"
+					L"Add [EPROCESS] and [FLT_FILTER] offset lines for build %lu\n"
+					L"to KernelOffsets.txt next to UMController.exe, then restart\n\n"
+					L"Refer to https://www.vergiliusproject.com/kernels for the offsets",
+					osvBuild, osvBuild);
+				// Two-button popup: OK exits, BSOD runs the Sysinternals crash
+				// tool (notmyfaultc64.exe, same dir as UMController.exe) to
+				// deliberately crash the OS for dump/validation purposes.
+				const TASKDIALOG_BUTTON btns[] = {
+					{ 100, L"BSOD" },
+					{ IDOK, L"OK" },
+				};
+				TASKDIALOGCONFIG tdc = { sizeof(TASKDIALOGCONFIG) };
+				tdc.hwndParent = GetSafeHwnd();
+				tdc.pszWindowTitle = L"User Mode Hook Helper";
+				tdc.pszMainIcon = TD_WARNING_ICON;
+				tdc.pszContent = tip;
+				tdc.cButtons = 2;
+				tdc.pButtons = btns;
+				int clicked = 0;
+				TaskDialogIndirect(&tdc, &clicked, nullptr, nullptr);
+
+				if (clicked == 100) {
+					std::wstring exePath = Helper::GetCurrentDirFilePath(_T("notmyfaultc64.exe"));
+					std::wstring cmdLine = L"\"" + exePath + L"\" -accepteula /crash 1";
+					std::vector<wchar_t> vCmd(cmdLine.begin(), cmdLine.end());
+					vCmd.push_back(L'\0');
+					STARTUPINFOW si = { sizeof(si) };
+					PROCESS_INFORMATION pi = {};
+					if (!CreateProcessW(nullptr, vCmd.data(), nullptr, nullptr,
+						FALSE, 0, nullptr, nullptr, &si, &pi)) {
+						LOG_CTRL_ETW_E(L"BSOD: CreateProcessW(notmyfaultc64.exe) failed err=%lu\n", GetLastError());
+					}
+					else {
+						CloseHandle(pi.hProcess);
+						CloseHandle(pi.hThread);
+						LOG_CTRL_ETW(L"BSOD: launched notmyfaultc64.exe %s\n", cmdLine.c_str());
+					}
+				}
+				EndDialog(IDCANCEL);
+				return TRUE;
+			}
+		}
+		else {
+			// Driver comm not available for the query; skip the config check
+			// (driver availability failures are reported by earlier checks).
+			LOG_CTRL_ETW_E(L"FLTCOMM_GetOsVersion failed, skip KernelOffsets coverage check\n");
+		}
+	}
 
 	// Start periodic rescan thread to detect processes that died without
 	// receiving a notification (or to reconcile missed events). The thread

@@ -574,7 +574,36 @@ bool Filter::FLTCOMM_IsProcessWow64(DWORD pid, bool& outIsWow64) {
 		return false;
 	}
 	outIsWow64 = IsWow64;
-	
+
+	return true;
+}
+
+// Query the OS version the driver collected at DriverEntry (CMD_GET_OS_VERSION).
+// No payload. Reply: {ULONG Major; ULONG Minor; ULONG Build;}
+bool Filter::FLTCOMM_GetOsVersion(ULONG& outMajor, ULONG& outMinor, ULONG& outBuild) {
+	const size_t msgSize = (sizeof(UMHH_COMMAND_MESSAGE) - 1);
+	PUMHH_COMMAND_MESSAGE msg = (PUMHH_COMMAND_MESSAGE)malloc(msgSize);
+	if (!msg) return false;
+	memset(msg, 0, msgSize);
+	msg->m_Cmd = CMD_GET_OS_VERSION;
+
+	struct OSVER_REPLY { ULONG major; ULONG minor; ULONG build; } replyBuf = {};
+	memset(&replyBuf, 0, sizeof(replyBuf));
+	DWORD bytesOut = 0;
+	HRESULT hr = FilterSendMessage(m_Port, msg, (DWORD)msgSize, &replyBuf, (DWORD)sizeof(replyBuf), &bytesOut);
+	free(msg);
+
+	if (hr != S_OK) {
+		LOG_CTRL_ETW_E(L"FLTCOMM_GetOsVersion: FilterSendMessage failed hr=0x%08x\n", hr);
+		return false;
+	}
+	if (bytesOut < sizeof(replyBuf)) {
+		LOG_CTRL_ETW_E(L"FLTCOMM_GetOsVersion: short reply bytesOut=%lu\n", bytesOut);
+		return false;
+	}
+	outMajor = replyBuf.major;
+	outMinor = replyBuf.minor;
+	outBuild = replyBuf.build;
 	return true;
 }
 

@@ -1,0 +1,38 @@
+# ============================================================
+# KernelOffsets 配置模板
+# ============================================================
+# 用法：将本文件放在 UMController.exe 同目录，命名为 KernelOffsets.txt。
+# UMController 启动时解析本文件，写入注册表：
+#   HKLM\SOFTWARE\GIAO\UserModeHookHelper
+#     KernelOffsets    (REG_MULTI_SZ)  <- [EPROCESS] 各行
+#     FltFilterOffsets (REG_MULTI_SZ)  <- [FLT_FILTER] 各行
+# 驱动（KernelOffsets.c）每次取 offset 时优先读注册表，未命中回退内置静态表。
+# 文件不存在 = 无操作，驱动使用静态表。修改后重启 UMController 即生效，无需重启驱动。
+#
+# 格式说明：
+#   - 逗号分隔，支持 0x 十六进制和十进制
+#   - 以 # ; / 开头的行为注释，空行忽略
+#   - 每行第一个字段必须是 build 号（十进制）
+#   - 未知字段填 0（驱动把 mitigation/acg 为 0 视为“未配置”）
+#
+# [EPROCESS] 每行 7 列：
+#   build, Prot, SecSig, mitigation_offset, acg_pos, acg_audit_pos, Peb
+#   Prot                = EPROCESS.Protection 偏移
+#   SecSig              = EPROCESS.SectionSignatureLevel 附近偏移
+#   mitigation_offset   = MitigationFlags 相关结构偏移（无则 0）
+#   acg_pos / acg_audit_pos = DisableDynamicCode Pos / AuditDisableDynamicCode Pos   dt -r _EPROCESS
+#   Peb                 = EPROCESS.Peb 指针偏移
+#
+# [FLT_FILTER] 每行 2 列：
+#   build, FltFilterToOps
+#   FltFilterToOps = FLT_FILTER -> Operations 指针偏移（必填，0 会导致驱动报错）
+# ============================================================
+
+[EPROCESS]
+19045, 0x87A, 0x879, 0x9D0, 8, 0xB, 0x550
+26200, 0x5FA, 0x5F9, 0x750, 8, 0xB, 0x2E0
+
+[FLT_FILTER]
+# FLT_FILTER -> Operations 指针偏移
+# 19045 已验证 = 0x1A8；其余 build 待填（未配置的 build 请保持注释，避免驱动读到 0 报错）
+19045, 0x1A8

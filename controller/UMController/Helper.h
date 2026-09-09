@@ -123,6 +123,17 @@ public:
 	// Returns true on success and sets outIs64 to true for PE32+ (64-bit),
 	// false for PE32 (32-bit). Returns false on I/O or format errors.
 	static bool IsPeFile64(const std::wstring& filePath, bool& outIs64);
+
+	// Read KernelOffsets.txt next to the exe ([EPROCESS] / [FLT_FILTER] sections)
+	// and write the parsed offset lines into the driver registry key
+	// HKLM\SOFTWARE\GIAO\UserModeHookHelper as REG_MULTI_SZ values
+	// (KernelOffsets / FltFilterOffsets) for the kernel driver to consume.
+	// Returns true if any config was written. No file -> returns false, no-op.
+	static bool InstallKernelOffsetsConfigFromFile();
+	// Check whether the KernelOffsets registry value (written from
+	// KernelOffsets.txt) contains a line whose first field equals `build`.
+	// Used to verify the current OS build is covered by the config.
+	static bool KernelOffsetsConfigHasBuild(ULONG build);
 private:
 	// Shared reusable buffer for path queries. Protected by m_bufMutex.
 	static std::unique_ptr<TCHAR[]> m_sharedBuf;

@@ -9,6 +9,8 @@
 #include <memory>
 #include <mutex>
 #include <vector>
+#include <fstream>
+#include <sstream>
 #include <TlHelp32.h>
 // COM/WMI headers
 #include <comdef.h>
@@ -1826,4 +1828,173 @@ bool Helper::CopyVcrtToSystem32() {
 	}
 
 	return ok;
+}
+
+// ---------------------------------------------------------------------------
+// KernelOffsets config loader
+//
+// Reads KernelOffsets.txt next to the executable. Format:
+//
+//   [EPROCESS]
+//   # build,Prot,SecSig,mit_offset,acg_pos,acg_audit_pos,Peb
+//   19045, 0x87A, 0x879, 0,0,0, 0x3F8
+//   [FLT_FILTER]
+//   19045, 0x1A8
+//
+// Each line in [EPROCESS] is written verbatim into REG_MULTI_SZ value
+// "KernelOffsets" and each line in [FLT_FILTER] into "FltFilterOffsets",
+// both under REG_PERSIST_SUBKEY (HKLM\SOFTWARE\GIAO\UserModeHookHelper).
+// The kernel driver (KernelOffsets.c) parses these lines on demand.
+//
+// Lines starting with '#', ';', '/' or empty lines are ignored.
+// Returns true if at least one value was written to the registry.
+// ---------------------------------------------------------------------------
+static bool WriteKernelOffsetsMultiSz(const wchar_t* valueName, const std::vector<std::wstring>& lines)
+{
+	if (lines.empty()) return false;
+
+	std::vector<wchar_t> buf;
+	for (const auto& s : lines) {
+		buf.insert(buf.end(), s.c_str(), s.c_str() + s.size());
+		buf.push_back(L'\0');
+	}
+	// Final terminating extra NUL for REG_MULTI_SZ
+	if (buf.empty() || buf.back() != L'\0') buf.push_back(L'\0');
+	buf.push_back(L'\0');
+
+	HKEY hKey = NULL; DWORD disp = 0;
+	LONG r = RegCreateKeyExW(HKEY_LOCAL_MACHINE, REG_PERSIST_SUBKEY, 0, NULL,
+		REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, NULL, &hKey, &disp);
+	if (r != ERROR_SUCCESS) {
+		LOG_CTRL_ETW_E(L"InstallKernelOffsetsConfig: RegCreateKeyExW failed err=%ld\n", r);
+		return false;
+	}
+	LONG rr = RegSetValueExW(hKey, valueName, 0, REG_MULTI_SZ,
+		reinterpret_cast<const BYTE*>(buf.data()),
+		static_cast<DWORD>(buf.size() * sizeof(wchar_t)));
+	RegCloseKey(hKey);
+	if (rr != ERROR_SUCCESS) {
+		LOG_CTRL_ETW_E(L"InstallKernelOffsetsConfig: RegSetValueExW(%s) failed err=%ld\n", valueName, rr);
+		return false;
+	}
+	return true;
+}
+
+bool Helper::InstallKernelOffsetsConfigFromFile()
+{
+	std::basic_string<TCHAR> path = GetCurrentDirFilePath(const_cast<TCHAR*>(_T("KernelOffsets.txt")));
+	if (path.empty()) {
+		LOG_CTRL_ETW_E(L"InstallKernelOffsetsConfig: could not determine exe dir\n");
+		return false;
+	}
+	DWORD fa = GetFileAttributesW(path.c_str());
+	if (fa == INVALID_FILE_ATTRIBUTES || (fa & FILE_ATTRIBUTE_DIRECTORY)) {
+		LOG_CTRL_ETW(L"InstallKernelOffsetsConfig: %s not found, skipping\n", path.c_str());
+		return false;
+	}
+
+	std::ifstream fin(path.c_str());
+	if (!fin.is_open()) {
+		LOG_CTRL_ETW_E(L"InstallKernelOffsetsConfig: cannot open %s\n", path.c_str());
+		return false;
+	}
+
+	enum Section { SecNone, SecEproc, SecFlt } cur = SecNone;
+	std::vector<std::wstring> eprocLines, fltLines;
+	std::string rawLine;
+
+	auto isBlankOrComment = [](const std::string& s) -> bool {
+		for (char c : s) {
+			if (c == ' ' || c == '\t' || c == '\r') continue;
+			if (c == '#' || c == ';' || c == '/') return true;
+			return false;
+		}
+		return true; // empty / whitespace-only
+	};
+
+	auto looksLikeHeader = [](const std::string& s, const char* tag) -> bool {
+		// case-insensitive contains check
+		for (size_t i = 0; s[i]; ++i) {
+			size_t j = 0;
+			while (tag[j] && tolower((unsigned char)s[i + j]) == tolower((unsigned char)tag[j])) ++j;
+			if (tag[j] == 0) return true;
+		}
+		return false;
+	};
+
+	while (std::getline(fin, rawLine)) {
+		if (isBlankOrComment(rawLine)) continue;
+
+		if (rawLine.find('[') != std::string::npos) {
+			if (looksLikeHeader(rawLine, "EPROCESS")) cur = SecEproc;
+			else if (looksLikeHeader(rawLine, "FLT_FILTER")) cur = SecFlt;
+			else cur = SecNone;
+			continue;
+		}
+
+		// Validate: first token must be a digit (build number), and line must
+		// contain at least one comma so the kernel parser will accept it.
+		bool startsDigit = false;
+		for (char c : rawLine) {
+			if (c == ' ' || c == '\t' || c == '\r') continue;
+			startsDigit = (c >= '0' && c <= '9');
+			break;
+		}
+		if (!startsDigit || rawLine.find(',') == std::string::npos) {
+			LOG_CTRL_ETW_E(L"InstallKernelOffsetsConfig: skip malformed line: %hs\n", rawLine.c_str());
+			continue;
+		}
+
+		// Trim trailing whitespace/CR
+		size_t end = rawLine.size();
+		while (end > 0 && (rawLine[end - 1] == ' ' || rawLine[end - 1] == '\t' || rawLine[end - 1] == '\r')) --end;
+		std::string trimmed = rawLine.substr(0, end);
+
+		std::wstring wline(trimmed.begin(), trimmed.end());
+		switch (cur) {
+		case SecEproc: eprocLines.push_back(wline); break;
+		case SecFlt:   fltLines.push_back(wline);   break;
+		default: /* ignore lines outside any section */ break;
+		}
+	}
+
+	bool wroteEproc = WriteKernelOffsetsMultiSz(L"KernelOffsets", eprocLines);
+	bool wroteFlt = WriteKernelOffsetsMultiSz(L"FltFilterOffsets", fltLines);
+
+	LOG_CTRL_ETW(L"InstallKernelOffsetsConfig: eprocLines=%zu fltLines=%zu wroteEproc=%d wroteFlt=%d\n",
+		eprocLines.size(), fltLines.size(), (int)wroteEproc, (int)wroteFlt);
+
+	return wroteEproc || wroteFlt;
+}
+
+bool Helper::KernelOffsetsConfigHasBuild(ULONG build)
+{
+	// Read the REG_MULTI_SZ value the driver consumes (same source of truth).
+	DWORD type = 0, size = 0;
+	LONG r = RegGetValueW(HKEY_LOCAL_MACHINE, REG_PERSIST_SUBKEY, L"KernelOffsets",
+		RRF_RT_REG_MULTI_SZ, &type, NULL, &size);
+	if (r != ERROR_SUCCESS || size < sizeof(WCHAR)) return false;
+
+	std::vector<wchar_t> buf(size / sizeof(wchar_t) + 1, L'\0');
+	r = RegGetValueW(HKEY_LOCAL_MACHINE, REG_PERSIST_SUBKEY, L"KernelOffsets",
+		RRF_RT_REG_MULTI_SZ, &type, buf.data(), &size);
+	if (r != ERROR_SUCCESS) return false;
+
+	// Iterate MULTI_SZ strings; compare the first integer field of each line.
+	const wchar_t* p = buf.data();
+	while (*p) {
+		const wchar_t* line = p;
+		while (*p) p++;
+		p++; // skip NUL
+
+		// skip leading spaces/tabs
+		const wchar_t* c = line;
+		while (*c == L' ' || *c == L'\t') c++;
+		// parse decimal build number
+		if (*c < L'0' || *c > L'9') continue;
+		ULONG v = 0;
+		while (*c >= L'0' && *c <= L'9') { v = v * 10 + (ULONG)(*c - L'0'); c++; }
+		if (v == build) return true;
+	}
+	return false;
 }

@@ -106,6 +106,10 @@ public:
 	// Returns true on success and fills outCmdLine.
 	bool FLTCOMM_GetProcessCommandLine(DWORD pid, std::wstring& outCmdLine);
 
+	// Query the OS version the driver collected at DriverEntry (CMD_GET_OS_VERSION).
+	// Returns true on success and fills outMajor/outMinor/outBuild.
+	bool FLTCOMM_GetOsVersion(ULONG& outMajor, ULONG& outMinor, ULONG& outBuild);
+
 	// Disable all ObRegisterCallbacks for PsProcessType by patching callback
 	// entry points to xor eax,eax; ret. Returns true on success.
 	bool FLTCOMM_DisableObProcessCallbacks();

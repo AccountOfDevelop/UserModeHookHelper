@@ -110,6 +110,10 @@
 // No payload. Reply: NTSTATUS.
 #define CMD_RESTORE_SECTION_CALLBACKS 36
 
+// Query the OS version the driver collected at DriverEntry.
+// No payload. Reply: DRIVERCTX_OSVER {ULONG Major; ULONG Minor; ULONG Build;}
+#define CMD_GET_OS_VERSION 37
+
 typedef struct _UMHH_MAP_KERNEL_TO_USER_REQUEST {
 	ULONGLONG KernelVa;
 	ULONG     Length;

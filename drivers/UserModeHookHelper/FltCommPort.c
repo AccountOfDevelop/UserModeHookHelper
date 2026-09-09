@@ -58,6 +58,7 @@ static NTSTATUS Handle_DuplicateHandleKernel(PCOMM_CONTEXT CallerCtx, PUMHH_COMM
 static NTSTATUS Handle_MapKernelToUser(PUMHH_COMMAND_MESSAGE msg, ULONG InputBufferSize, PVOID OutputBuffer, ULONG OutputBufferSize, PULONG ReturnOutputBufferLength);
 static NTSTATUS Handle_FreeMdl(PUMHH_COMMAND_MESSAGE msg, ULONG InputBufferSize, PVOID OutputBuffer, ULONG OutputBufferSize, PULONG ReturnOutputBufferLength);
 static NTSTATUS Handle_GetProcessCommandLine(PUMHH_COMMAND_MESSAGE msg, ULONG InputBufferSize, PVOID OutputBuffer, ULONG OutputBufferSize, PULONG ReturnOutputBufferLength);
+static NTSTATUS Handle_GetOsVersion(PUMHH_COMMAND_MESSAGE msg, ULONG InputBufferSize, PVOID OutputBuffer, ULONG OutputBufferSize, PULONG ReturnOutputBufferLength);
 static NTSTATUS Handle_DisableObProcessCallbacks(PUMHH_COMMAND_MESSAGE msg, ULONG InputBufferSize, PVOID OutputBuffer, ULONG OutputBufferSize, PULONG ReturnOutputBufferLength);
 static NTSTATUS Handle_RestoreObProcessCallbacks(PUMHH_COMMAND_MESSAGE msg, ULONG InputBufferSize, PVOID OutputBuffer, ULONG OutputBufferSize, PULONG ReturnOutputBufferLength);
 static NTSTATUS Handle_DisableSectionCallbacks(PUMHH_COMMAND_MESSAGE msg, ULONG InputBufferSize, PVOID OutputBuffer, ULONG OutputBufferSize, PULONG ReturnOutputBufferLength);
@@ -404,6 +405,9 @@ Comm_MessageNotify(
 		break;
 	case CMD_RESTORE_SECTION_CALLBACKS:
 		status = Handle_RestoreSectionCallbacks(msg, InputBufferSize, OutputBuffer, OutputBufferSize, ReturnOutputBufferLength);
+		break;
+	case CMD_GET_OS_VERSION:
+		status = Handle_GetOsVersion(msg, InputBufferSize, OutputBuffer, OutputBufferSize, ReturnOutputBufferLength);
 		break;
 
 	// Removed: Module watch commands - module watch now implemented in user-mode
@@ -857,6 +861,29 @@ Handle_IsProcessWow64(
 		if (ReturnOutputBufferLength) *ReturnOutputBufferLength = 0;
 		return STATUS_BUFFER_TOO_SMALL;
 	}
+}
+
+// No payload. Reply: DRIVERCTX_OSVER {Major, Minor, Build} collected at DriverEntry.
+static NTSTATUS
+Handle_GetOsVersion(
+	PUMHH_COMMAND_MESSAGE msg,
+	ULONG InputBufferSize,
+	PVOID OutputBuffer,
+	ULONG OutputBufferSize,
+	PULONG ReturnOutputBufferLength
+) {
+	UNREFERENCED_PARAMETER(msg);
+	UNREFERENCED_PARAMETER(InputBufferSize);
+
+	if (!OutputBuffer || OutputBufferSize < sizeof(DRIVERCTX_OSVER)) {
+		if (ReturnOutputBufferLength) *ReturnOutputBufferLength = 0;
+		return STATUS_BUFFER_TOO_SMALL;
+	}
+
+	DRIVERCTX_OSVER ver = DriverCtx_GetOsVersion();
+	RtlCopyMemory(OutputBuffer, &ver, sizeof(ver));
+	if (ReturnOutputBufferLength) *ReturnOutputBufferLength = sizeof(ver);
+	return STATUS_SUCCESS;
 }
 
 static NTSTATUS
