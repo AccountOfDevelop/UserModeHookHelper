@@ -10,7 +10,7 @@ Signature   = "$Windows NT$"
 Class       = "ContentScreener"                         ;This is determined by the work this filter driver does
 ClassGuid   = {3e3f0674-c83c-4558-bb26-9820e1eba5c5}    ;This value is determined by the Class
 Provider    = %ProviderString%
-DriverVer = 05/07/2026,18.54.12.236
+DriverVer = 09/10/2026,10.14.40.4
 CatalogFile = UserModeHookHelper.cat
 PnpLockdown = 1
 
@@ -152,4 +152,3 @@ DefaultInstance         = "UserModeHookHelper Instance"
 Instance1.Name          = "UserModeHookHelper Instance"
 Instance1.Altitude      = "265012"
 Instance1.Flags         = 0x0              ; Allow all attachments
-
